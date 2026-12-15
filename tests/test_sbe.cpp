@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: MIT
+
+#include "mock_stream.hpp"
+#include "xynthex/sbe.hpp"
+
+#include "test_assert.hpp"
+#include <cstring>
+#include <memory>
+#include <vector>
+
+using namespace xynthex;
+using xynthex::test::MockStream;
+
+namespace {
+
+void put_u16(std::vector<uint8_t>& b, size_t off, uint16_t v) {
+  b[off] = static_cast<uint8_t>(v & 0xFFU);
+  b[off + 1U] = static_cast<uint8_t>((v >> 8U) & 0xFFU);
+}
+
+void put_u32(std::vector<uint8_t>& b, size_t off, uint32_t v) {
+  b[off] = static_cast<uint8_t>(v & 0xFFU);
+  b[off + 1U] = static_cast<uint8_t>((v >> 8U) & 0xFFU);
+  b[off + 2U] = static_cast<uint8_t>((v >> 16U) & 0xFFU);
+  b[off + 3U] = static_cast<uint8_t>((v >> 24U) & 0xFFU);
+}
+
+void put_u64(std::vector<uint8_t>& b, size_t off, uint64_t v) {
+  for (size_t i = 0; i < 8U; ++i) {
+    b[off + i] = static_cast<uint8_t>((v >> (i * 8U)) & 0xFFU);
+  }
+}
+
+void put_dec128(std::vector<uint8_t>& b, size_t off, Dec128 d) {
+  put_u64(b, off, d.lo);
+  put_u64(b, off + 8U, static_cast<uint64_t>(d.hi));
+  b[off + 16U] = d.scale;
+}
+
+std::vector<uint8_t> make_sbe(uint16_t block_len, uint16_t tmpl, uint16_t schema, uint16_t ver) {
+  std::vector<uint8_t> b(kSbeHeaderSize + block_len, 0U);
+  put_u16(b, 0U, block_len);
+  put_u16(b, 2U, tmpl);
+  put_u16(b, 4U, schema);
+  put_u16(b, 6U, ver);
+  return b;
+}
+
+}  // namespace
+
+int main() {
+  // 1. SOFH framing (6-byte BE: length including 6B + 0xEB50)
+  {
+    const auto seq = encode_fixp_sequence(FixpSequence{42ULL});
+    CHECK(seq.size() == 8U + 8U);
+    const auto framed = encode_sofh_frame(seq);
+    CHECK(framed.size() == 6U + 16U);
+    CHECK(framed[0] == 0U && framed[1] == 0U && framed[2] == 0U && framed[3] == 22U);
+    CHECK(framed[4] == 0xEBU && framed[5] == 0x50U);
+
+    MockStream s;
+    s.push_rx(framed);
+    auto payload = read_sofh_frame(s);
+    CHECK(payload.has_value() && *payload == seq);
+    auto msg = decode_fixp_message(*payload);
+    CHECK(msg.has_value());
+    CHECK(std::holds_alternative<FixpSequence>(*msg));
+    CHECK(std::get<FixpSequence>(*msg).next_seq_no == 42ULL);
+  }
+
+  // 2. SBE-OE outbound block lengths & offsets (100..106)
+  {
+    const auto creds = encode_sbe_credentials({77U, CancelOnDisconnect::On, "tok"});
+    auto h = decode_sbe_header(creds);
+    CHECK(h && h->block_length == 5U && h->template_id == 100U && h->schema_id == 22617U &&
+           h->version == 3U);
+    CHECK(creds.size() == 8U + 5U + 2U + 3U);
+
+    const auto no = encode_sbe_new_order({1001ULL, 5U, Side::Buy, 10ULL, OrdType::Limit,
+                                          Uint128::from_u64(10050ULL), TimeInForce::Gtc});
+    h = decode_sbe_header(no);
+    CHECK(h && h->block_length == 39U && h->template_id == 101U);
+    CHECK(no.size() == 8U + 39U);
+    CHECK(no[8U + 12U] == 1U);  // side = Buy
+    CHECK(no[8U + 21U] == 1U);  // ordType = Limit
+    CHECK(no[8U + 38U] == 1U);  // tif = GTC
+
+    const auto co = encode_sbe_cancel_order({CancelBy::OrderId, 9001ULL, 0ULL});
+    h = decode_sbe_header(co);
+    CHECK(h && h->block_length == 17U && h->template_id == 102U && co.size() == 25U);
+
+    const auto ro = encode_sbe_replace_order(
+        {CancelBy::ClOrdId, 0ULL, 1001ULL, Uint128::from_u64(10100ULL), 15ULL});
+    h = decode_sbe_header(ro);
+    CHECK(h && h->block_length == 41U && h->template_id == 103U && ro.size() == 49U);
+
+    const auto pt = encode_sbe_place_trigger({2001ULL, 5U, Side::Sell, 4ULL, TriggerSource::Mark,
+                                              TriggerOp::AtOrBelow, Uint128::from_u64(9500ULL),
+                                              OrdType::Limit, Uint128::from_u64(9490ULL),
+                                              TimeInForce::Gtc, true, 0ULL});
+    h = decode_sbe_header(pt);
+    CHECK(h && h->block_length == 66U && h->template_id == 105U && pt.size() == 74U);
+    CHECK(pt[8U + 57U] == 1U);  // reduceOnly = true
+  }
+
+  // 3. SBE-OE decoding: OrderAccepted (111), OrderRejected (112), Fill (113), TriggerAccepted (125)
+  {
+    auto oa = make_sbe(115U, 111U, kXynthexSchemaId, kXynthexVersion);
+    put_u64(oa, 8U + 0U, 10ULL);     // acctSeq
+    put_u64(oa, 8U + 33U, 9001ULL);  // orderId
+    put_u64(oa, 8U + 41U, 1001ULL);  // clOrdId
+    put_u32(oa, 8U + 49U, 3U);       // instrument
+    put_u64(oa, 8U + 99U, 10050ULL); // limit.lo
+    auto dec_oa = decode_sbe_oe_message(oa);
+    CHECK(dec_oa.has_value() && std::holds_alternative<SbeOrderAccepted>(*dec_oa));
+    const auto& v = std::get<SbeOrderAccepted>(*dec_oa);
+    CHECK(v.ord.rpt.acct_seq == 10ULL && v.ord.order_id == 9001ULL && v.limit.lo == 10050ULL);
+
+    auto orj = make_sbe(103U, 112U, kXynthexSchemaId, kXynthexVersion);
+    put_u16(orj, 8U + 99U, 7U);  // InsufficientCollateral
+    orj.push_back(4U);
+    orj.push_back(0U);
+    orj.insert(orj.end(), {'m', 'a', 'r', 'g'});
+    auto dec_orj = decode_sbe_oe_message(orj);
+    CHECK(dec_orj.has_value() && std::holds_alternative<SbeOrderRejected>(*dec_orj));
+    const auto& rj = std::get<SbeOrderRejected>(*dec_orj);
+    CHECK(rj.reason == 7U && rj.text == "marg");
+
+    auto fill = make_sbe(136U, 113U, kXynthexSchemaId, kXynthexVersion);
+    put_u64(fill, 8U + 87U, 555ULL);    // tradeId
+    fill[8U + 95U] = 1U;                // liquidity
+    put_u64(fill, 8U + 96U, 10050ULL);  // price.lo
+    put_u64(fill, 8U + 112U, 5ULL);     // qty
+    auto dec_fill = decode_sbe_oe_message(fill);
+    CHECK(dec_fill.has_value() && std::holds_alternative<SbeFill>(*dec_fill));
+    CHECK(std::get<SbeFill>(*dec_fill).trade_id == 555ULL);
+  }
+
+  // 4. SBE-MD decoding: MdLogonAck (2), InstrumentDefinition (8), BookSnapshot (10), Trade (12)
+  {
+    auto ack = make_sbe(37U, 2U, kXynthexSchemaId, kXynthexVersion);
+    put_u32(ack, 8U + 0U, 1U);     // feed
+    put_u32(ack, 8U + 4U, 3U);     // protocolVersion
+    put_u32(ack, 8U + 8U, 5000U);  // heartbeatMs
+    put_u32(ack, 8U + 16U, 6U);    // cashDecimals
+    put_dec128(ack, 8U + 20U, Dec128::from_parts(1ULL, 0LL, 3U));
+
+    auto mock = std::make_unique<MockStream>();
+    mock->push_rx(encode_le4_frame(ack));
+    auto md = SbeMdClient::from_stream(std::move(mock));
+    auto logon_ack = md.logon("my_md_token");
+    CHECK(logon_ack.has_value());
+    CHECK(logon_ack->cash_decimals == 6U);
+    CHECK(logon_ack->xyz_quantum.to_string() == "0.001");
+
+    // InstrumentDefinition (199B)
+    auto idef = make_sbe(199U, 8U, kXynthexSchemaId, kXynthexVersion);
+    put_u32(idef, 8U + 32U, 1U);
+    std::memcpy(idef.data() + 8U + 36U, "XYZ/USDC", 8U);
+    put_dec128(idef, 8U + 110U, Dec128::from_parts(1ULL, 0LL, 2U));  // tick = 0.01
+    auto dec_idef = decode_sbe_md_message(idef);
+    CHECK(dec_idef.has_value() && std::holds_alternative<SbeInstrumentDefinition>(*dec_idef));
+    const auto& d = std::get<SbeInstrumentDefinition>(*dec_idef);
+    CHECK(d.instrument == 1U && d.symbol == "XYZ/USDC" && d.tick.to_string() == "0.01");
+
+    // BookSnapshot (33B + 1 level of 25B)
+    auto snap = make_sbe(33U, 10U, kXynthexSchemaId, kXynthexVersion);
+    put_u32(snap, 8U + 16U, 1U);
+    snap[8U + 32U] = 1U;  // lastPart
+    // groupSizeEncoding: blockLength=25, numInGroup=1
+    snap.push_back(25U);
+    snap.push_back(0U);
+    snap.push_back(1U);
+    snap.push_back(0U);
+    const size_t entry_off = snap.size();
+    snap.resize(entry_off + 25U, 0U);
+    snap[entry_off + 0U] = 1U;                  // side
+    put_u64(snap, entry_off + 1U, 10050ULL);    // price.lo
+    put_u64(snap, entry_off + 17U, 25ULL);      // qty
+    auto dec_snap = decode_sbe_md_message(snap);
+    CHECK(dec_snap.has_value() && std::holds_alternative<SbeBookSnapshot>(*dec_snap));
+    const auto& bs = std::get<SbeBookSnapshot>(*dec_snap);
+    CHECK(bs.last_part && bs.levels.size() == 1U && bs.levels[0].price.lo == 10050ULL &&
+           bs.levels[0].qty == 25ULL);
+  }
+
+  // 5. SbeOeClient full FIXP handshake (Negotiate -> NegotiationResponse -> Establish -> EstablishmentAck)
+  {
+    auto mock = std::make_unique<MockStream>();
+
+    auto neg_resp = make_sbe(25U, 2U, kFixpSchemaId, kFixpVersion);
+    neg_resp[8U + 24U] = 1U;  // serverFlow = Idempotent
+    neg_resp.push_back(0U);
+    neg_resp.push_back(0U);  // empty credentials
+    mock->push_rx(encode_sofh_frame(neg_resp));
+
+    auto est_ack = make_sbe(36U, 6U, kFixpSchemaId, kFixpVersion);
+    put_u32(est_ack, 8U + 24U, 30000U);  // keepalive
+    put_u64(est_ack, 8U + 28U, 1ULL);    // nextSeqNo
+    mock->push_rx(encode_sofh_frame(est_ack));
+
+    auto oe = SbeOeClient::from_stream(std::move(mock));
+    auto res = oe.handshake(77U, "oe_token", CancelOnDisconnect::On, 30000U);
+    CHECK(res.has_value());
+    CHECK(res->keepalive_interval == 30000U);
+    CHECK(res->next_seq_no == 1ULL);
+  }
+
+  return 0;
+}

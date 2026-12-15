@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include "xynthex/tls.hpp"
+#include "xynthex/types.hpp"
+
+#include <nlohmann/json.hpp>
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace xynthex {
+
+/// RFC 6455 WebSocket opcodes.
+enum class WsOpcode : uint8_t {
+  Continuation = 0x0,
+  Text = 0x1,
+  Binary = 0x2,
+  Close = 0x8,
+  Ping = 0x9,
+  Pong = 0xA,
+};
+
+/// Decoded RFC 6455 WebSocket frame.
+struct WsFrame {
+  bool fin{true};
+  WsOpcode opcode{WsOpcode::Text};
+  std::vector<uint8_t> payload;
+};
+
+/// Compute RFC 6455 Sec-WebSocket-Accept from Sec-WebSocket-Key using SHA-1 + Base64.
+[[nodiscard]] std::string compute_ws_accept_key(std::string_view client_key);
+
+/// Encode a single RFC 6455 WebSocket frame (client frames must be masked).
+[[nodiscard]] std::vector<uint8_t> encode_ws_frame(WsOpcode opcode,
+                                                   std::span<const uint8_t> payload,
+                                                   bool mask = true,
+                                                   std::array<uint8_t, 4> mask_key = {0, 0, 0, 0});
+
+/// Read and decode a single RFC 6455 WebSocket frame from a ByteStream.
+[[nodiscard]] Result<WsFrame> read_ws_frame(ByteStream& stream, size_t max_payload = 4U * 1024U * 1024U);
+
+/// Client `newOrder` payload.
+struct WsNewOrder {
+  uint64_t req_id{0};
+  uint64_t cl_ord_id{0};
+  uint32_t instrument{0};
+  Side side{Side::Buy};
+  uint64_t qty{0};
+  OrdType ord_type{OrdType::Limit};
+  Uint128 price{};
+  TimeInForce tif{TimeInForce::Gtc};
+};
+
+/// Client `cancelOrder` payload.
+struct WsCancelOrder {
+  uint64_t req_id{0};
+  CancelBy by{CancelBy::OrderId};
+  uint64_t order_id{0};
+  uint64_t cl_ord_id{0};
+};
+
+/// Client `replaceOrder` payload.
+struct WsReplaceOrder {
+  uint64_t req_id{0};
+  CancelBy by{CancelBy::OrderId};
+  uint64_t order_id{0};
+  uint64_t cl_ord_id{0};
+  Uint128 price{};
+  uint64_t qty{0};
+};
+
+/// Client `placeTrigger` payload.
+struct WsPlaceTrigger {
+  uint64_t req_id{0};
+  uint64_t cl_ord_id{0};
+  uint32_t instrument{0};
+  Side side{Side::Buy};
+  uint64_t qty{0};
+  TriggerSource source{TriggerSource::Last};
+  TriggerOp op{TriggerOp::AtOrAbove};
+  Uint128 level{};
+  OrdType ord_type{OrdType::Limit};
+  Uint128 price{};
+  TimeInForce tif{TimeInForce::Gtc};
+  bool reduce_only{false};
+  uint64_t oco{0};
+};
+
+/// Typed server frame kind discriminator.
+enum class WsServerFrameKind : uint8_t {
+  Unknown = 0,
+  Welcome,
+  Error,
+  Subscribed,
+  DefinitionsEnd,
+  InstrumentDefinition,
+  InstrumentStatus,
+  BookSnapshot,
+  BookDelta,
+  Trade,
+  Mark,
+  FundingRate,
+  IndexValue,
+  OptionForward,
+  Fixing,
+  Settlement,
+  RefSnapshot,
+  ReleaseEnd,
+  Heartbeat,
+  RunStatus,
+  RunEnded,
+  SessionInfo,
+  OrderAccepted,
+  OrderRejected,
+  Fill,
+  OrderDone,
+  OrderReplaced,
+  ReplaceRejected,
+  CancelRejected,
+  EdgeReject,
+  ReplayGap,
+  ReplayComplete,
+  SessionClosed,
+  TriggerAccepted,
+  TriggerRejected,
+  TriggerFired,
+  TriggerCancelled,
+  TriggerDeferred,
+  AdlClose,
+  LiquidationStatus,
+  AccountSnapshot,
+  OpenOrder,
+  OpenTrigger,
+  Position,
+  Settled,
+  Collateral,
+};
+
+[[nodiscard]] WsServerFrameKind ws_server_frame_kind(std::string_view type_name) noexcept;
+
+/// Decoded Xynthex WebSocket server message.
+struct WsServerFrame {
+  WsServerFrameKind kind{WsServerFrameKind::Unknown};
+  std::string type;
+  nlohmann::json payload;
+};
+
+/// RFC 6455 WebSocket + Xynthex JSON client over TLS (or injectable ByteStream).
+class WsClient {
+ public:
+  static constexpr size_t kMaxClientFrameBytes = 65536U;
+
+  /// Connect over TLS and perform RFC 6455 WebSocket upgrade handshake.
+  [[nodiscard]] static Result<WsClient> connect(std::string_view host, uint16_t port = 443,
+                                                std::string_view path = "/ws",
+                                                const TlsConfig& tls_config = {});
+
+  /// Perform RFC 6455 handshake over an already-connected ByteStream (for unit tests).
+  [[nodiscard]] static Result<WsClient> upgrade(std::unique_ptr<ByteStream> stream,
+                                                std::string_view host, std::string_view path = "/ws");
+
+  /// Wrap an already-upgraded ByteStream directly (for unit tests).
+  [[nodiscard]] static WsClient from_stream(std::unique_ptr<ByteStream> stream);
+
+  /// Send `hello` and wait for `welcome` (fails if server returns `error`).
+  [[nodiscard]] Result<WsServerFrame> hello(std::string_view token);
+
+  [[nodiscard]] Result<void> subscribe(uint32_t id, SubScope scope,
+                                       std::span<const uint32_t> instruments = {});
+  [[nodiscard]] Result<void> unsubscribe(uint32_t id, SubScope scope,
+                                         std::span<const uint32_t> instruments = {});
+  [[nodiscard]] Result<void> open_session(uint32_t id,
+                                          CancelOnDisconnect cod = CancelOnDisconnect::AccountDefault);
+  [[nodiscard]] Result<void> close_session();
+  [[nodiscard]] Result<void> new_order(const WsNewOrder& req);
+  [[nodiscard]] Result<void> cancel_order(const WsCancelOrder& req);
+  [[nodiscard]] Result<void> replace_order(const WsReplaceOrder& req);
+  [[nodiscard]] Result<void> report_replay_request(uint64_t req_id, uint64_t from);
+  [[nodiscard]] Result<void> place_trigger(const WsPlaceTrigger& req);
+  [[nodiscard]] Result<void> cancel_trigger(uint64_t req_id, uint64_t cl_ord_id);
+
+  /// Send a raw JSON frame (enforces 64 KiB max client frame size).
+  [[nodiscard]] Result<void> send_json(const nlohmann::json& msg);
+
+  /// Read the next Xynthex JSON server frame (automatically responds to Ping with Pong).
+  [[nodiscard]] Result<WsServerFrame> read_server_frame();
+
+  /// Send a WebSocket close frame and close the underlying stream.
+  void close() noexcept;
+
+ private:
+  explicit WsClient(std::unique_ptr<ByteStream> stream) noexcept;
+
+  std::unique_ptr<ByteStream> stream_;
+};
+
+}  // namespace xynthex
