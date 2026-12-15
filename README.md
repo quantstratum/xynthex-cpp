@@ -1,152 +1,282 @@
 <!-- SPDX-License-Identifier: MIT -->
 
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
+[![Release](https://img.shields.io/github/v/release/quantstratum/xynthex-cpp)](https://github.com/quantstratum/xynthex-cpp/releases)
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-blue.svg)](./CMakeLists.txt)
-[![CMake](https://img.shields.io/badge/cmake-3.25%2B-064F8C.svg)](./CMakeLists.txt)
-[![CI](https://img.shields.io/github/actions/workflow/status/quantstratum/xynthex-cpp/ci.yml?label=CI)](./.github/workflows/ci.yml)
-[![Live Demo](https://img.shields.io/badge/live-xynthex.quantstratum.com-brightgreen)](https://xynthex.quantstratum.com)
+[![CMake](https://img.shields.io/badge/cmake-4%2B-064F8C.svg)](./CMakeLists.txt)
+[![Stars](https://img.shields.io/github/stars/quantstratum/xynthex-cpp.svg)](https://github.com/quantstratum/xynthex-cpp/stargazers)
+[![Issues](https://img.shields.io/github/issues/quantstratum/xynthex-cpp.svg)](https://github.com/quantstratum/xynthex-cpp/issues)
+[![PRs](https://img.shields.io/github/issues-pr/quantstratum/xynthex-cpp.svg)](https://github.com/quantstratum/xynthex-cpp/pulls)
+[![Live Exchange](https://img.shields.io/badge/live-xynthex.quantstratum.com-brightgreen)](https://xynthex.quantstratum.com)
 
 # xynthex-cpp
 
 Official ISO C++23 client library for [Xynthex](https://github.com/quantstratum/xynthex), the deterministic multi-instrument exchange simulator and live trading laboratory.
 
-`xynthex-cpp` provides wire-accurate, zero-float, RAII clients for all five Xynthex TLS gateways (**REST**, **WebSocket**, **FIX 4.4**, **SBE Order Entry / FIXP**, and **SBE Market Data**) using only the C++23 standard library (`std::expected`), OpenSSL 3, and `nlohmann/json`.
+`xynthex-cpp` provides wire-accurate, zero-float, RAII clients for all five Xynthex TLS gateways (**REST**, **WebSocket**, **FIX 4.4**, **SBE Order Entry / FIXP**, and **SBE Market Data**) using only the ISO C++23 standard library (`std::expected`), OpenSSL 3, and `nlohmann/json`. Every protocol codec is deterministic, testable over an injectable `ByteStream`, and compiled cleanly under `-Wall -Wextra -Wpedantic -Werror`.
+
+## Key Features
+
+- **All Five Xynthex TLS Gateways in One Library**:
+  - **REST API** (`xynthex::RestClient`): Synchronous HTTP/1.1 over TLS for `/auth/config`, `/api/v1/status`, `/api/v1/run`, instrument definitions, L2 order books, trades, candles, reference data, marks, funding, triggers, and equity.
+  - **WebSocket** (`xynthex::WsClient`): Full RFC 6455 client over WSS with SHA-1/Base64 handshake verification, automatic `Ping`/`Pong` handling, market data and account subscriptions, order management, triggers, and report replay.
+  - **FIX 4.4** (`xynthex::FixClient`): Full SOH-delimited FIX 4.4 session and application client with `BeginString`/`BodyLength`/`CheckSum` validation, `ACC<account_id>` sender identity, sequence tracking, orders, cancels, replaces, security lists, and account/liquidation reports.
+  - **SBE Order Entry / FIXP** (`xynthex::SbeOeClient`): Binary low-latency order entry using SOFH (`0xEB50`) framing, FIXP session schema `2748` v0 (`Negotiate`/`Establish`/`Sequence`/`Retransmit`/`Terminate`), and Xynthex SBE schema `22617` v3 templates `100..129`.
+  - **SBE Market Data** (`xynthex::SbeMdClient`): Binary market data feed client using 4-byte little-endian length framing and Xynthex SBE schema `22617` v3 templates `1..24`.
+- **Modern ISO C++23 with Explicit Error Handling**:
+  - Built strictly with `CMAKE_CXX_STANDARD 23` and `CMAKE_CXX_EXTENSIONS OFF`.
+  - All fallible wire operations return `xynthex::Result<T>` (`std::expected<T, Error>`) carrying a categorized `ErrorCode`, human-readable message, and optional numeric `detail_code`, with zero exceptions on protocol wire paths.
+  - Strictly clean builds enforced by `-Wall -Wextra -Wpedantic -Werror` across both library targets and unit tests.
+- **RAII OpenSSL 3 TLS Transport**:
+  - `xynthex::TlsStream` wraps POSIX TCP sockets and OpenSSL 3 behind a movable, non-copyable RAII handle with SNI, hostname verification, configurable CA bundle, and socket timeouts.
+  - All clients consume the abstract `xynthex::ByteStream` interface, enabling deterministic in-memory unit testing without network I/O.
+- **Exact Wire Numerics (Zero `double` Arithmetic)**:
+  - Fixed-width `Uint128` (`Ticks128`), `Int128` (`Quanta128`), and `Dec128` (128-bit signed mantissa + `uint8_t` scale) preserve bit-exact prices, quantities, cash balances, fees, and Greeks with zero floating-point conversion or rounding drift.
+- **Unified S1 Reason Codes (`0..31`)**:
+  - `xynthex::ReasonCode` maps all 32 Xynthex S1 rejection and status codes (`UnknownInstrument` = 0 through `ReduceOnly` = 31) consistently across REST, WebSocket, FIX 4.4, SBE-OE, and SBE-MD, with `reason_code_name()` and `reason_code_from_u16()` helpers.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    App["C++23 Trading Bot / Strategy"] --> Rest["RestClient\n(HTTP/1.1 + TLS)"]
+    App["C++23 Strategy / Bot"] --> Rest["RestClient\n(HTTP/1.1 + TLS)"]
     App --> Ws["WsClient\n(RFC 6455 WSS + JSON)"]
-    App --> Fix["FixClient\n(FIX 4.4 over TLS)"]
-    App --> SbeOe["SbeOeClient\n(FIXP 2748 + SBE 22617 v3\nSOFH over TLS)"]
-    App --> SbeMd["SbeMdClient\n(SBE 22617 v3\n4B LE over TLS)"]
+    App --> Fix["FixClient\n(FIX 4.4 SOH + TLS)"]
+    App --> SbeOe["SbeOeClient\n(SOFH + FIXP 2748 v0\n+ SBE 22617 v3)"]
+    App --> SbeMd["SbeMdClient\n(4B LE + SBE 22617 v3)"]
 
-    Rest -->|":443 HTTPS"| Edge["xynthex.quantstratum.com"]
-    Ws -->|":443 WSS"| Edge
-    Fix -->|":9878 TLS"| Edge
-    SbeOe -->|":9879 TLS"| Edge
-    SbeMd -->|":9880 TLS"| Edge
+    Rest --> Tls["TlsStream / ByteStream\n(RAII OpenSSL 3)"]
+    Ws --> Tls
+    Fix --> Tls
+    SbeOe --> Tls
+    SbeMd --> Tls
+
+    Tls -->|":443 HTTPS / WSS"| Edge["xynthex.quantstratum.com\n(Xynthex TLS Edge)"]
+    Tls -->|":9878 FIX 4.4 TLS"| Edge
+    Tls -->|":9879 SBE-OE TLS"| Edge
+    Tls -->|":9880 SBE-MD TLS"| Edge
 ```
 
-## Supported Protocols
+## Headers & Components
 
-| Gateway | Client Class | Endpoint | Framing & Transport | Auth |
+| Header | Primary Types & Functions | Role |
+|---|---|---|
+| [`xynthex/types.hpp`](./include/xynthex/types.hpp) | `ErrorCode`, `Error`, `Result<T>`, `Uint128`, `Int128`, `Dec128`, `ReasonCode`, `Side`, `OrdType`, `TimeInForce`, `CancelOnDisconnect`, `SubScope`, `parse_u64`, `parse_i64` | Core vocabulary types, exact 128-bit numerics, S1 reason codes (`0..31`), and wire enum helpers |
+| [`xynthex/tls.hpp`](./include/xynthex/tls.hpp) | `ByteStream`, `TlsConfig`, `TlsStream` | Abstract synchronous stream interface and RAII OpenSSL 3 TLS transport with SNI and verification |
+| [`xynthex/rest.hpp`](./include/xynthex/rest.hpp) | `RestClient`, `AuthConfig`, `StatusAnswer`, `RunAnswer`, `InstrumentDefinition`, `BookAnswer`, `CandleQuery`, `url_encode` | Synchronous HTTP/1.1 + TLS client for `/auth/config` and `/api/v1/*` endpoints |
+| [`xynthex/ws.hpp`](./include/xynthex/ws.hpp) | `WsClient`, `WsFrame`, `WsServerFrame`, `WsServerFrameKind`, `WsNewOrder`, `WsCancelOrder`, `WsReplaceOrder`, `WsPlaceTrigger` | RFC 6455 framing/handshake and typed Xynthex JSON WebSocket market-data and order-entry client |
+| [`xynthex/fix.hpp`](./include/xynthex/fix.hpp) | `FixClient`, `FixMessage`, `FixMsgKind`, `FixLogonAck`, `FixExecutionReport`, `FixNewOrderSingle`, `FixCancelOrder`, `FixReplaceOrder` | FIX 4.4 frame codec, checksum validation, session state, and typed execution/report decoders |
+| [`xynthex/sbe.hpp`](./include/xynthex/sbe.hpp) | `SbeOeClient`, `SbeMdClient`, `SbeHeader`, `FixpMessage`, `SbeMdMessage`, `SbeOeMessage`, `encode_sofh_frame`, `encode_le4_frame` | SOFH and 4-byte LE framing, FIXP schema `2748` v0, SBE-MD (`1..24`), and SBE-OE (`100..129`) codecs |
+| [`xynthex/xynthex.hpp`](./include/xynthex/xynthex.hpp) | Umbrella include | Convenience header including all public `xynthex-cpp` headers |
+
+## Live Public Instance & Endpoints
+
+A live public Xynthex venue is hosted at **[https://xynthex.quantstratum.com](https://xynthex.quantstratum.com)**. Sign in with Google OIDC or create a 24-hour guest account in the web terminal to issue a unified Ed25519 API key that authenticates across all five gateways.
+
+| Gateway / Route | Endpoint | Framing & Transport | Auth | Frame Limit |
 |---|---|---|---|---|
-| **REST API** | `xynthex::RestClient` | `https://xynthex.quantstratum.com/api/v1` | HTTP/1.1 over TLS | `Authorization: Bearer <token>` |
-| **WebSocket** | `xynthex::WsClient` | `wss://xynthex.quantstratum.com/ws` | RFC 6455 WSS, UTF-8 JSON frames | `hello.token` within 5s |
-| **FIX 4.4** | `xynthex::FixClient` | `xynthex.quantstratum.com:9878` | FIX 4.4 SOH over TLS | `Username(553)` + `Password(554)` |
-| **SBE Order Entry** | `xynthex::SbeOeClient` | `xynthex.quantstratum.com:9879` | SOFH (`0xEB50`) + FIXP `2748` v0 + SBE `22617` v3 over TLS | `Credentials (100)` in Negotiate & Establish |
-| **SBE Market Data** | `xynthex::SbeMdClient` | `xynthex.quantstratum.com:9880` | 4-byte LE prefix + SBE `22617` v3 over TLS | `MdLogon (1)` within 5s |
+| **Auth Config** | `https://xynthex.quantstratum.com/auth/config` | HTTP/1.1 over TLS | Public (no token) | HTTP response |
+| **REST API** | `https://xynthex.quantstratum.com/api/v1/*` | HTTP/1.1 over TLS (`Content-Length` / chunked) | `Authorization: Bearer <api_key>` | HTTP response |
+| **WebSocket** | `wss://xynthex.quantstratum.com/ws` | RFC 6455 WSS, UTF-8 JSON frames | `hello.token = <api_key>` within 5s | 64 KiB client / 4 MiB server default |
+| **FIX 4.4 Order Entry** | `xynthex.quantstratum.com:9878` | FIX 4.4 SOH (`0x01`) over TLS | `SenderCompID=ACC<id>`, `Username(553)`, `Password(554)=<api_key>` | FIX `BodyLength(9)` |
+| **SBE Order Entry (FIXP)** | `xynthex.quantstratum.com:9879` | 6-byte SOFH (`0xEB50`) + FIXP `2748` v0 + SBE `22617` v3 | `Credentials (100)` in `Negotiate` and `Establish` | 4,096 bytes (`kSbeOeMaxFrameBytes`) |
+| **SBE Market Data** | `xynthex.quantstratum.com:9880` | 4-byte LE length prefix + SBE `22617` v3 | `MdLogon (1)` with `<api_key>` within 5s | 65,536 bytes (`kSbeMdMaxFrameBytes`) |
 
-## Requirements & Installation
+## Exact Units & Wire Numeric Model
 
-- C++23 compiler (Apple Clang 21+, Clang 17+, or GCC 13+)
-- CMake 3.25+ and Ninja (or Make)
-- OpenSSL 3 (`libssl-dev` on Linux, `openssl@3` via Homebrew on macOS)
-- `nlohmann/json` 3.11+ (detected automatically via `find_package`, or fetched via CMake `FetchContent`)
+Xynthex never uses IEEE 754 floating-point numbers on wire or ledger paths. `xynthex-cpp` mirrors the exchange's exact integer and fixed-point representations:
 
-### CMake Integration (`FetchContent`)
+- **`Uint128` (`Ticks128`)**: Unsigned 128-bit integer (`lo: uint64_t`, `hi: uint64_t`) used for discrete price ticks (`BookLevel::price`, `WsNewOrder::price`, `SbeNewOrder::price`, `SbeTrade::price`). Supports exact decimal string parsing (`Uint128::from_string`) and formatting (`to_string`).
+- **`Int128` (`Quanta128`)**: Signed two's-complement 128-bit integer (`lo: uint64_t`, `hi: int64_t`) used for signed cash deltas, cumulative cash, and fees (`SbeOrderHeader::cum_cash`, `SbeFill::fee`, `SbeAdlClose::cash`).
+- **`Dec128`**: Signed 128-bit fixed-point decimal (`lo: uint64_t`, `hi: int64_t`, `scale: uint8_t`) representing `mantissa * 10^(-scale)`. Used for `xyz_quantum`, contract sizes, tick/lot increments, strikes, marks, funding rates, index values, and settlement prices.
+- **Lot Quantities (`uint64_t`)**: Order sizes, book level depths, fills, and open interest are exact integer lot counts. Query `GET /api/v1/run` or `GET /api/v1/instruments` (or inspect `cash_decimals` and `xyz_quantum` in the logon acknowledgements) to convert between wire ticks/lots and human display decimals.
+
+## Installation
+
+### Requirements
+
+- ISO C++23 compiler (GCC 13+, Clang 17+, or Apple Clang 21+)
+- CMake 3.25+ (CMake 4+ supported) and Ninja (or Make)
+- OpenSSL 3 (`libssl-dev` on Debian/Ubuntu, `openssl@3` via Homebrew on macOS)
+- `nlohmann/json` 3.11+ (detected automatically via `find_package`, or fetched via CMake `FetchContent` if not installed locally)
+
+### System Dependencies
+
+```sh
+# Debian / Ubuntu
+sudo apt-get update
+sudo apt-get install -y build-essential cmake ninja-build libssl-dev nlohmann-json3-dev
+
+# macOS (Homebrew)
+brew install cmake ninja openssl@3 nlohmann-json
+```
+
+### Option 1: CMake `FetchContent` (Recommended, pinned to `v0.1.0`)
 
 ```cmake
 include(FetchContent)
 FetchContent_Declare(
   xynthex_cpp
   GIT_REPOSITORY https://github.com/quantstratum/xynthex-cpp.git
-  GIT_TAG main
+  GIT_TAG v0.1.0
+  GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(xynthex_cpp)
 
 target_link_libraries(my_strategy PRIVATE xynthex::xynthex)
 ```
 
+### Option 2: Git Submodule
+
+```sh
+git submodule add https://github.com/quantstratum/xynthex-cpp.git third_party/xynthex-cpp
+git -C third_party/xynthex-cpp checkout v0.1.0
+```
+
+Then in your `CMakeLists.txt`:
+
+```cmake
+set(XYNTHEX_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+add_subdirectory(third_party/xynthex-cpp)
+target_link_libraries(my_strategy PRIVATE xynthex::xynthex)
+```
+
 ## Quick Start
 
-### 1. REST API
+All examples include `<xynthex/xynthex.hpp>` and handle errors explicitly via `xynthex::Result<T>` (`std::expected<T, xynthex::Error>`).
+
+### 1. REST API (`RestClient`)
 
 ```cpp
 #include <xynthex/xynthex.hpp>
+#include <iostream>
 
-auto client = xynthex::RestClient::https("xynthex.quantstratum.com", 443, token);
-auto status = client.status();
-auto book = client.book(1);
-auto instruments = client.instruments("active");
+int main() {
+  auto client = xynthex::RestClient::https("xynthex.quantstratum.com", 443, "your-ed25519-api-key");
+
+  auto cfg = client.auth_config();
+  if (!cfg) {
+    std::cerr << "auth_config failed: " << cfg.error().message << '\n';
+    return 1;
+  }
+
+  auto status = client.status();
+  auto instruments = client.instruments("active");
+  auto book = client.book(1);
+  if (status && instruments && book) {
+    std::cout << "Run " << status->run_id << " (" << status->phase << "), "
+              << instruments->instruments.size() << " active, "
+              << book->bids.size() << " bids\n";
+  }
+}
 ```
 
-### 2. WebSocket (Market Data + Order Entry)
+### 2. WebSocket Market Data & Order Entry (`WsClient`)
 
 ```cpp
 #include <xynthex/xynthex.hpp>
+#include <array>
+#include <iostream>
 
-auto ws = xynthex::WsClient::connect("xynthex.quantstratum.com", 443, "/ws");
-if (ws) {
-  auto welcome = ws->hello(token);
-  (void)ws->subscribe(1, xynthex::SubScope::Instruments, {1});
+int main() {
+  auto ws = xynthex::WsClient::connect("xynthex.quantstratum.com", 443, "/ws");
+  if (!ws) return 1;
+  if (auto welcome = ws->hello("your-ed25519-api-key"); !welcome) return 1;
+
+  constexpr std::array<uint32_t, 1> insts{1};
+  (void)ws->subscribe(1, xynthex::SubScope::Instruments, insts);
   (void)ws->open_session(2, xynthex::CancelOnDisconnect::On);
-  (void)ws->new_order({
-      .req_id = 10,
-      .cl_ord_id = 1001,
-      .instrument = 1,
-      .side = xynthex::Side::Buy,
-      .qty = 5,
-      .ord_type = xynthex::OrdType::Limit,
-      .price = xynthex::Uint128::from_u64(10000),
+  (void)ws->new_order(xynthex::WsNewOrder{
+      .req_id = 10, .cl_ord_id = 1001, .instrument = 1, .side = xynthex::Side::Buy,
+      .qty = 5, .ord_type = xynthex::OrdType::Limit,
+      .price = xynthex::Uint128::from_u64(10000), .tif = xynthex::TimeInForce::Gtc,
+  });
+
+  if (auto frame = ws->read_server_frame()) {
+    std::cout << "WS frame: " << frame->type << '\n';
+  }
+  ws->close();
+}
+```
+
+### 3. FIX 4.4 Order Entry (`FixClient`)
+
+```cpp
+#include <xynthex/xynthex.hpp>
+#include <iostream>
+
+int main() {
+  auto fix = xynthex::FixClient::connect("xynthex.quantstratum.com", 9878, 10001);
+  if (!fix) return 1;
+  if (auto ack = fix->logon("your-ed25519-api-key", 30, true, true); !ack) return 1;
+
+  (void)fix->new_order_single(xynthex::FixNewOrderSingle{
+      .cl_ord_id = 1001, .symbol = "XYZ/USDC", .security_id = 1,
+      .side = xynthex::Side::Buy, .order_qty = 5, .ord_type = '2',
+      .price = "100.00", .time_in_force = '1',
+  });
+
+  if (auto msg = fix->read_message(); msg && msg->kind == xynthex::FixMsgKind::ExecutionReport) {
+    if (auto er = xynthex::parse_execution_report(*msg)) {
+      std::cout << "Order " << er->order_id << " status=" << er->ord_status << '\n';
+    }
+  }
+  (void)fix->logout("done");
+  fix->close();
+}
+```
+
+### 4. SBE Market Data (`SbeMdClient`)
+
+```cpp
+#include <xynthex/xynthex.hpp>
+#include <array>
+#include <iostream>
+#include <variant>
+
+int main() {
+  auto md = xynthex::SbeMdClient::connect("xynthex.quantstratum.com", 9880);
+  if (!md) return 1;
+  if (auto ack = md->logon("your-ed25519-api-key"); !ack) return 1;
+
+  constexpr std::array<uint32_t, 1> insts{1};
+  (void)md->subscribe(1, xynthex::SubScope::Instruments, insts);
+
+  if (auto msg = md->read_message()) {
+    if (const auto* snap = std::get_if<xynthex::SbeBookSnapshot>(&*msg)) {
+      std::cout << "Snapshot inst=" << snap->instrument << " levels=" << snap->levels.size() << '\n';
+    }
+  }
+  md->close();
+}
+```
+
+### 5. SBE Order Entry / FIXP (`SbeOeClient`)
+
+```cpp
+#include <xynthex/xynthex.hpp>
+#include <iostream>
+#include <variant>
+
+int main() {
+  auto oe = xynthex::SbeOeClient::connect("xynthex.quantstratum.com", 9879);
+  if (!oe) return 1;
+  auto est = oe->handshake(10001, "your-ed25519-api-key", xynthex::CancelOnDisconnect::On, 30000);
+  if (!est) return 1;
+
+  (void)oe->new_order(xynthex::SbeNewOrder{
+      .cl_ord_id = 1001, .instrument = 1, .side = xynthex::Side::Buy, .qty = 5,
+      .ord_type = xynthex::OrdType::Limit, .price = xynthex::Uint128::from_u64(10000),
       .tif = xynthex::TimeInForce::Gtc,
   });
-}
-```
 
-### 3. FIX 4.4 Order Entry
-
-```cpp
-#include <xynthex/xynthex.hpp>
-
-auto fix = xynthex::FixClient::connect("xynthex.quantstratum.com", 9878, account_id);
-if (fix) {
-  auto logon_ack = fix->logon(token, 30, true);
-  (void)fix->new_order_single({
-      .cl_ord_id = 1001,
-      .symbol = "XYZ/USDC",
-      .security_id = 1,
-      .side = xynthex::Side::Buy,
-      .order_qty = 5,
-      .ord_type = '2',
-      .price = "100.00",
-      .time_in_force = '1',
-  });
-}
-```
-
-### 4. SBE Order Entry (FIXP)
-
-```cpp
-#include <xynthex/xynthex.hpp>
-
-auto oe = xynthex::SbeOeClient::connect("xynthex.quantstratum.com", 9879);
-if (oe) {
-  auto est = oe->handshake(account_id, token, xynthex::CancelOnDisconnect::On, 30000);
-  (void)oe->new_order({
-      .cl_ord_id = 1001,
-      .instrument = 1,
-      .side = xynthex::Side::Buy,
-      .qty = 5,
-      .ord_type = xynthex::OrdType::Limit,
-      .price = xynthex::Uint128::from_u64(10000),
-      .tif = xynthex::TimeInForce::Gtc,
-  });
-}
-```
-
-### 5. SBE Market Data
-
-```cpp
-#include <xynthex/xynthex.hpp>
-
-auto md = xynthex::SbeMdClient::connect("xynthex.quantstratum.com", 9880);
-if (md) {
-  auto ack = md->logon(token);
-  (void)md->subscribe(1, xynthex::SubScope::Instruments, {1});
-  auto frame = md->read_message();
+  if (auto msg = oe->read_message()) {
+    if (const auto* acc = std::get_if<xynthex::SbeOrderAccepted>(&*msg)) {
+      std::cout << "Accepted order_id=" << acc->ord.order_id << " limit=" << acc->limit.to_string() << '\n';
+    }
+  }
+  (void)oe->terminate(0, "shutdown");
+  oe->close();
 }
 ```
 
@@ -154,14 +284,22 @@ if (md) {
 
 ```text
 xynthex-cpp/
-├── include/xynthex/     # Public C++23 headers (types, tls, rest, ws, fix, sbe)
-├── src/                 # Library implementation
-├── tests/               # CTest unit test suite covering all five protocols
-├── rules/               # C++23 engineering rules and coding standards
-├── .github/workflows/   # Linux & macOS CI workflow
-├── CMakeLists.txt       # CMake 3.25+ build configuration
-├── Makefile             # configure, build, test, and pre-push targets
-└── LICENSE              # MIT license
+├── include/xynthex/          # Public ISO C++23 headers
+│   ├── types.hpp             # Result<T>, Error, Uint128, Int128, Dec128, ReasonCode
+│   ├── tls.hpp               # ByteStream interface and RAII OpenSSL 3 TlsStream
+│   ├── rest.hpp              # Synchronous HTTP/1.1 + TLS REST client
+│   ├── ws.hpp                # RFC 6455 WebSocket + Xynthex JSON client
+│   ├── fix.hpp               # FIX 4.4 codec, session, and typed report decoders
+│   ├── sbe.hpp               # SOFH/4B-LE framing, FIXP 2748 v0, SBE 22617 v3 clients
+│   └── xynthex.hpp           # Umbrella header
+├── src/                      # Static library implementation (types, tls, rest, ws, fix, sbe)
+├── tests/                    # CTest unit test suite (mock streams + all five protocols)
+├── rules/                    # C++23 engineering rules and coding standards
+├── .github/workflows/        # Linux & macOS CI workflow (ci.yml)
+├── CMakeLists.txt            # CMake build configuration and test targets
+├── Makefile                  # configure, build, test, clean, and pre-push targets
+├── .clang-format             # Code formatting rules
+└── LICENSE                   # MIT license
 ```
 
 ## Building & Verification
@@ -170,7 +308,20 @@ xynthex-cpp/
 make pre-push
 ```
 
-`make pre-push` configures CMake with Ninja, builds `xynthex` and all tests under `-Wall -Wextra -Wpedantic -Werror`, and runs `ctest --output-on-failure`.
+`make pre-push` runs three stages:
+
+1. `configure`: Configures CMake with Ninja in `Release` mode (`CMAKE_CXX_STANDARD=23`, `CMAKE_CXX_EXTENSIONS=OFF`).
+2. `build`: Compiles `xynthex` and all five test executables (`test_types`, `test_rest`, `test_ws`, `test_fix`, `test_sbe`) under `-Wall -Wextra -Wpedantic -Werror`.
+3. `test`: Executes the full CTest suite with `--output-on-failure`.
+
+GitHub Actions (`.github/workflows/ci.yml`) runs `make pre-push` on every push and pull request across both `ubuntu-latest` and `macos-latest`.
+
+## Documentation
+
+- [Xynthex Exchange Repository](https://github.com/quantstratum/xynthex)
+- [Live Public Trading Terminal](https://xynthex.quantstratum.com)
+- [C++23 Engineering Rules](./rules/global_rules.md)
+- [GitHub Releases](https://github.com/quantstratum/xynthex-cpp/releases)
 
 ## License
 
@@ -182,4 +333,5 @@ MIT; see [LICENSE](./LICENSE).
 - **Email:** joaquin.bejar@quantstratum.com
 - **Telegram:** `@joaquin_bejar`
 - **Repository:** https://github.com/quantstratum/xynthex-cpp
+- **Releases:** https://github.com/quantstratum/xynthex-cpp/releases
 - **Web:** https://quantstratum.com
