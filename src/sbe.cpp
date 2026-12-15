@@ -464,10 +464,92 @@ std::vector<uint8_t> encode_sbe_md_logon(std::string_view token) {
 }
 
 namespace {
+
+uint8_t sbe_wire_scope(SubScope scope) noexcept {
+  switch (scope) {
+    case SubScope::Instruments:
+      return 0U;
+    case SubScope::All:
+      return 1U;
+    case SubScope::Reference:
+      return 2U;
+    case SubScope::Definitions:
+      return 3U;
+    case SubScope::Account:
+      return 0xFFU;
+  }
+  return 0xFFU;
+}
+
+uint8_t sbe_wire_side(Side side) noexcept {
+  switch (side) {
+    case Side::Buy:
+      return 0U;
+    case Side::Sell:
+      return 1U;
+  }
+  return 0xFFU;
+}
+
+uint8_t sbe_wire_ord_type(OrdType ord_type) noexcept {
+  switch (ord_type) {
+    case OrdType::Limit:
+      return 0U;
+    case OrdType::Market:
+      return 1U;
+  }
+  return 0xFFU;
+}
+
+uint8_t sbe_wire_tif(TimeInForce tif) noexcept {
+  switch (tif) {
+    case TimeInForce::None:
+    case TimeInForce::Gtc:
+      return 0U;
+    case TimeInForce::Ioc:
+      return 1U;
+    case TimeInForce::Fok:
+      return 2U;
+  }
+  return 0xFFU;
+}
+
+uint8_t sbe_wire_cancel_by(CancelBy by) noexcept {
+  switch (by) {
+    case CancelBy::OrderId:
+      return 0U;
+    case CancelBy::ClOrdId:
+      return 1U;
+  }
+  return 0xFFU;
+}
+
+uint8_t sbe_wire_trigger_source(TriggerSource src) noexcept {
+  switch (src) {
+    case TriggerSource::Last:
+      return 0U;
+    case TriggerSource::Mark:
+      return 1U;
+    case TriggerSource::Index:
+      return 2U;
+  }
+  return 0xFFU;
+}
+
+uint8_t sbe_wire_trigger_op(TriggerOp op) noexcept {
+  switch (op) {
+    case TriggerOp::AtOrAbove:
+      return 0U;
+    case TriggerOp::AtOrBelow:
+      return 1U;
+  }
+  return 0xFFU;
+}
+
 std::vector<uint8_t> encode_sbe_md_sub_impl(uint16_t template_id, const SbeMdSubscribe& msg) {
   auto buf = begin_sbe_message(5U, template_id, kXynthexSchemaId, kXynthexVersion);
   write_u32_le(buf, kSbeHeaderSize + 0U, msg.request_id);
-  buf[kSbeHeaderSize + 4U] = static_cast<uint8_t>(msg.scope);
+  buf[kSbeHeaderSize + 4U] = sbe_wire_scope(msg.scope);
   append_u16_le(buf, 4U);  // group blockLength
   append_u16_le(buf, static_cast<uint16_t>(msg.instruments.size()));
   for (uint32_t inst : msg.instruments) {
@@ -794,17 +876,17 @@ std::vector<uint8_t> encode_sbe_new_order(const SbeNewOrder& msg) {
   auto buf = begin_sbe_message(39U, 101U, kXynthexSchemaId, kXynthexVersion);
   write_u64_le(buf, kSbeHeaderSize + 0U, msg.cl_ord_id);
   write_u32_le(buf, kSbeHeaderSize + 8U, msg.instrument);
-  buf[kSbeHeaderSize + 12U] = static_cast<uint8_t>(msg.side);
+  buf[kSbeHeaderSize + 12U] = sbe_wire_side(msg.side);
   write_u64_le(buf, kSbeHeaderSize + 13U, msg.qty);
-  buf[kSbeHeaderSize + 21U] = static_cast<uint8_t>(msg.ord_type);
+  buf[kSbeHeaderSize + 21U] = sbe_wire_ord_type(msg.ord_type);
   write_ticks128(buf, kSbeHeaderSize + 22U, msg.price);
-  buf[kSbeHeaderSize + 38U] = static_cast<uint8_t>(msg.tif);
+  buf[kSbeHeaderSize + 38U] = sbe_wire_tif(msg.tif);
   return buf;
 }
 
 std::vector<uint8_t> encode_sbe_cancel_order(const SbeCancelOrder& msg) {
   auto buf = begin_sbe_message(17U, 102U, kXynthexSchemaId, kXynthexVersion);
-  buf[kSbeHeaderSize + 0U] = static_cast<uint8_t>(msg.by);
+  buf[kSbeHeaderSize + 0U] = sbe_wire_cancel_by(msg.by);
   write_u64_le(buf, kSbeHeaderSize + 1U, msg.order_id);
   write_u64_le(buf, kSbeHeaderSize + 9U, msg.cl_ord_id);
   return buf;
@@ -812,7 +894,7 @@ std::vector<uint8_t> encode_sbe_cancel_order(const SbeCancelOrder& msg) {
 
 std::vector<uint8_t> encode_sbe_replace_order(const SbeReplaceOrder& msg) {
   auto buf = begin_sbe_message(41U, 103U, kXynthexSchemaId, kXynthexVersion);
-  buf[kSbeHeaderSize + 0U] = static_cast<uint8_t>(msg.by);
+  buf[kSbeHeaderSize + 0U] = sbe_wire_cancel_by(msg.by);
   write_u64_le(buf, kSbeHeaderSize + 1U, msg.order_id);
   write_u64_le(buf, kSbeHeaderSize + 9U, msg.cl_ord_id);
   write_ticks128(buf, kSbeHeaderSize + 17U, msg.price);
@@ -830,14 +912,14 @@ std::vector<uint8_t> encode_sbe_place_trigger(const SbePlaceTrigger& msg) {
   auto buf = begin_sbe_message(66U, 105U, kXynthexSchemaId, kXynthexVersion);
   write_u64_le(buf, kSbeHeaderSize + 0U, msg.cl_ord_id);
   write_u32_le(buf, kSbeHeaderSize + 8U, msg.instrument);
-  buf[kSbeHeaderSize + 12U] = static_cast<uint8_t>(msg.side);
+  buf[kSbeHeaderSize + 12U] = sbe_wire_side(msg.side);
   write_u64_le(buf, kSbeHeaderSize + 13U, msg.qty);
-  buf[kSbeHeaderSize + 21U] = static_cast<uint8_t>(msg.source);
-  buf[kSbeHeaderSize + 22U] = static_cast<uint8_t>(msg.op);
+  buf[kSbeHeaderSize + 21U] = sbe_wire_trigger_source(msg.source);
+  buf[kSbeHeaderSize + 22U] = sbe_wire_trigger_op(msg.op);
   write_ticks128(buf, kSbeHeaderSize + 23U, msg.level);
-  buf[kSbeHeaderSize + 39U] = static_cast<uint8_t>(msg.ord_type);
+  buf[kSbeHeaderSize + 39U] = sbe_wire_ord_type(msg.ord_type);
   write_ticks128(buf, kSbeHeaderSize + 40U, msg.price);
-  buf[kSbeHeaderSize + 56U] = static_cast<uint8_t>(msg.tif);
+  buf[kSbeHeaderSize + 56U] = sbe_wire_tif(msg.tif);
   buf[kSbeHeaderSize + 57U] = msg.reduce_only ? 1U : 0U;
   write_u64_le(buf, kSbeHeaderSize + 58U, msg.oco);
   return buf;

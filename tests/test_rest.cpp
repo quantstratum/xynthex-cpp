@@ -138,5 +138,28 @@ int main() {
     CHECK(sent_req.find("GET /api/v1/candles/XYZ%2FUSDC?tf=1m&from=100&limit=50 HTTP/1.1") == 0U);
   }
 
+  // 5. /api/v1/book/{id} with unified levels array (live wire format)
+  {
+    auto client = RestClient::with_stream_factory(
+        "xynthex.quantstratum.com", 443, "tok",
+        []() -> Result<std::unique_ptr<ByteStream>> {
+          auto s = std::make_unique<MockStream>();
+          const std::string body =
+              R"({"book":{"feedSeq":"907244","instSeq":"3686","instrument":0,"lastPart":true,"levels":[{"price":"100569","qty":"493","side":"bid"},{"price":"100571","qty":"120","side":"ask"}]},"feedSeq":"907244","releaseT":"1000"})";
+          s->push_rx_str("HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(body.size()) +
+                         "\r\n\r\n" + body);
+          return s;
+        });
+
+    auto book = client.book(0U);
+    CHECK(book.has_value());
+    CHECK(book->instrument == 0U);
+    CHECK(book->inst_seq == 3686ULL);
+    CHECK(book->bids.size() == 1U && book->bids[0].price == Uint128::from_u64(100569ULL) &&
+          book->bids[0].qty == 493ULL);
+    CHECK(book->asks.size() == 1U && book->asks[0].price == Uint128::from_u64(100571ULL) &&
+          book->asks[0].qty == 120ULL);
+  }
+
   return 0;
 }

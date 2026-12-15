@@ -10,7 +10,7 @@
 namespace xynthex {
 namespace {
 
-constexpr size_t kMaxFixMessageBytes = 65536U;
+constexpr size_t kMaxFixMessageBytes = 4U * 1024U * 1024U;
 
 void append_tag(std::string& out, uint32_t tag, std::string_view val) {
   out.append(std::to_string(tag));

@@ -81,18 +81,20 @@ int main() {
     h = decode_sbe_header(no);
     CHECK(h && h->block_length == 39U && h->template_id == 101U);
     CHECK(no.size() == 8U + 39U);
-    CHECK(no[8U + 12U] == 1U);  // side = Buy
-    CHECK(no[8U + 21U] == 1U);  // ordType = Limit
-    CHECK(no[8U + 38U] == 1U);  // tif = GTC
+    CHECK(no[8U + 12U] == 0U);  // side = Buy (0-based wire enum)
+    CHECK(no[8U + 21U] == 0U);  // ordType = Limit (0-based wire enum)
+    CHECK(no[8U + 38U] == 0U);  // tif = GTC (0-based wire enum)
 
     const auto co = encode_sbe_cancel_order({CancelBy::OrderId, 9001ULL, 0ULL});
     h = decode_sbe_header(co);
     CHECK(h && h->block_length == 17U && h->template_id == 102U && co.size() == 25U);
+    CHECK(co[8U + 0U] == 0U);  // by = OrderId
 
     const auto ro = encode_sbe_replace_order(
         {CancelBy::ClOrdId, 0ULL, 1001ULL, Uint128::from_u64(10100ULL), 15ULL});
     h = decode_sbe_header(ro);
     CHECK(h && h->block_length == 41U && h->template_id == 103U && ro.size() == 49U);
+    CHECK(ro[8U + 0U] == 1U);  // by = ClOrdId
 
     const auto pt = encode_sbe_place_trigger({2001ULL, 5U, Side::Sell, 4ULL, TriggerSource::Mark,
                                               TriggerOp::AtOrBelow, Uint128::from_u64(9500ULL),
@@ -100,7 +102,19 @@ int main() {
                                               TimeInForce::Gtc, true, 0ULL});
     h = decode_sbe_header(pt);
     CHECK(h && h->block_length == 66U && h->template_id == 105U && pt.size() == 74U);
+    CHECK(pt[8U + 12U] == 1U);  // side = Sell
+    CHECK(pt[8U + 21U] == 1U);  // source = Mark
+    CHECK(pt[8U + 22U] == 1U);  // op = AtOrBelow
+    CHECK(pt[8U + 39U] == 0U);  // ordType = Limit
+    CHECK(pt[8U + 56U] == 0U);  // tif = GTC
     CHECK(pt[8U + 57U] == 1U);  // reduceOnly = true
+
+    const auto sub_defs = encode_sbe_md_subscribe({1U, SubScope::Definitions, {}});
+    CHECK(sub_defs[8U + 4U] == 3U);  // Definitions = 3
+    const auto sub_ref = encode_sbe_md_subscribe({2U, SubScope::Reference, {}});
+    CHECK(sub_ref[8U + 4U] == 2U);   // Reference = 2
+    const auto sub_inst = encode_sbe_md_subscribe({3U, SubScope::Instruments, {0U}});
+    CHECK(sub_inst[8U + 4U] == 0U);  // Instruments = 0
   }
 
   // 3. SBE-OE decoding: OrderAccepted (111), OrderRejected (112), Fill (113), TriggerAccepted (125)

@@ -643,6 +643,26 @@ Result<BookAnswer> RestClient::book(uint32_t id) const {
     }
     ans.asks = std::move(*asks);
   }
+  if (b.contains("levels") && b["levels"].is_array()) {
+    for (const auto& item : b["levels"]) {
+      if (!item.is_object()) {
+        return std::unexpected(Error::make(ErrorCode::ParseError, "malformed book level entry"));
+      }
+      auto px = Uint128::from_string(json_string_or_empty(item, "price"));
+      auto qty = json_u64_field(item, "qty");
+      if (!px || !qty) {
+        return std::unexpected(Error::make(ErrorCode::ParseError, "malformed book level object"));
+      }
+      const std::string side = to_lower_ascii(json_string_or_empty(item, "side"));
+      if (side == "bid" || side == "buy") {
+        ans.bids.push_back(BookLevel{*px, *qty});
+      } else if (side == "ask" || side == "sell") {
+        ans.asks.push_back(BookLevel{*px, *qty});
+      } else {
+        return std::unexpected(Error::make(ErrorCode::ParseError, "unknown book level side"));
+      }
+    }
+  }
   ans.raw = std::move(*j);
   return ans;
 }

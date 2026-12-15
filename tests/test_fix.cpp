@@ -147,5 +147,33 @@ int main() {
            m6->get(20004U) == "0");
   }
 
+  // 4. Large SecurityList (35=y) > 64 KiB (e.g. 647+ instruments)
+  {
+    std::vector<FixField> fields;
+    fields.push_back(FixField{320U, "sl-large"});
+    fields.push_back(FixField{146U, "900"});
+    for (int i = 0; i < 900; ++i) {
+      fields.push_back(FixField{55U, "XYZ-OPT-20261231-" + std::to_string(10000 + i) + "-C"});
+      fields.push_back(FixField{48U, std::to_string(i)});
+      fields.push_back(FixField{22U, "8"});
+      fields.push_back(FixField{15U, "USDC"});
+      fields.push_back(FixField{167U, "OPT"});
+      fields.push_back(FixField{202U, std::to_string(10000 + i) + ".00"});
+      fields.push_back(FixField{969U, "0.01"});
+      fields.push_back(FixField{561U, "0.001"});
+    }
+    const std::string wire =
+        encode_fix_message("y", 10ULL, "XYNTHEX", "ACC100062", "20261215-07:00:00.000", fields);
+    CHECK(wire.size() > 65536U);
+
+    auto s = std::make_unique<MockStream>();
+    s->push_rx_str(wire);
+    auto reader = FixClient::from_stream(std::move(s), 100062U);
+    auto msg = reader.read_message();
+    CHECK(msg.has_value());
+    CHECK(msg->kind == FixMsgKind::SecurityList);
+    CHECK(msg->get_all(55U).size() == 900U);
+  }
+
   return 0;
 }
