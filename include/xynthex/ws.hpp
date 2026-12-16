@@ -56,6 +56,8 @@ struct WsNewOrder {
   OrdType ord_type{OrdType::Limit};
   Uint128 price{};
   TimeInForce tif{TimeInForce::Gtc};
+  bool post_only{false};
+  bool reduce_only{false};
 };
 
 /// Client `cancelOrder` payload.
@@ -141,6 +143,8 @@ enum class WsServerFrameKind : uint8_t {
   Position,
   Settled,
   Collateral,
+  MassCancelReport,
+  MassCancelRejected,
 };
 
 [[nodiscard]] WsServerFrameKind ws_server_frame_kind(std::string_view type_name) noexcept;
@@ -185,6 +189,10 @@ class WsClient {
   [[nodiscard]] Result<void> report_replay_request(uint64_t req_id, uint64_t from);
   [[nodiscard]] Result<void> place_trigger(const WsPlaceTrigger& req);
   [[nodiscard]] Result<void> cancel_trigger(uint64_t req_id, uint64_t cl_ord_id);
+  [[nodiscard]] Result<void> mass_cancel(uint64_t req_id,
+                                         std::optional<uint32_t> instrument = std::nullopt,
+                                         std::optional<Side> side = std::nullopt,
+                                         bool triggers = false);
 
   /// Send a raw JSON frame (enforces 64 KiB max client frame size).
   [[nodiscard]] Result<void> send_json(const nlohmann::json& msg);

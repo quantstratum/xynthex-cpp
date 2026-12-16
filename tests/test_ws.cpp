@@ -141,12 +141,13 @@ int main() {
     auto j5 = nlohmann::json::parse(f5->payload);
     CHECK(j5["type"] == "openSession" && j5["cod"] == "on");
 
-    // Frame 6: newOrder (U64/U128 serialized as decimal strings)
+    // Frame 6: newOrder (U64/U128 serialized as decimal strings; postOnly/reduceOnly omitted when false)
     auto f6 = read_ws_frame(verifier);
     CHECK(f6.has_value());
     auto j6 = nlohmann::json::parse(f6->payload);
     CHECK(j6["type"] == "newOrder" && j6["reqId"] == "10" && j6["clOrdId"] == "1001" &&
            j6["price"] == "10000" && j6["qty"] == "5" && j6["tif"] == "gtc");
+    CHECK(!j6.contains("postOnly") && !j6.contains("reduceOnly"));
 
     // Frame 7: placeTrigger
     auto f7 = read_ws_frame(verifier);
@@ -154,6 +155,73 @@ int main() {
     auto j7 = nlohmann::json::parse(f7->payload);
     CHECK(j7["type"] == "placeTrigger" && j7["source"] == "mark" && j7["op"] == "atOrBelow" &&
            j7["reduceOnly"] == true && j7["tif"] == "");
+  }
+
+  // 4. v1.1.4: newOrder postOnly/reduceOnly, massCancel, massCancelReport, massCancelRejected
+  {
+    auto mock = std::make_unique<MockStream>();
+    auto* raw_mock = mock.get();
+
+    const std::string mcr_json =
+        R"({"type":"massCancelReport","acctSeq":"50","seq":"100","index":0,"t":"1000","session":1,"replayed":false,"reqRef":"99","reqSession":1,"instrument":5,"side":"buy","triggers":true,"orders":3,"triggersCancelled":1})";
+    raw_mock->push_rx(encode_ws_frame(
+        WsOpcode::Text,
+        std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(mcr_json.data()), mcr_json.size()),
+        false));
+
+    const std::string mcrej_json =
+        R"({"type":"massCancelRejected","acctSeq":"51","seq":"101","index":0,"t":"1001","session":1,"replayed":false,"reqRef":"100","reqSession":1,"instrument":null,"side":null,"triggers":false,"reason":"SessionNotOpen"})";
+    raw_mock->push_rx(encode_ws_frame(
+        WsOpcode::Text,
+        std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(mcrej_json.data()),
+                                 mcrej_json.size()),
+        false));
+
+    auto ws = WsClient::from_stream(std::move(mock));
+
+    CHECK(ws.new_order({
+                 .req_id = 20ULL,
+                 .cl_ord_id = 3001ULL,
+                 .instrument = 5U,
+                 .side = Side::Buy,
+                 .qty = 2ULL,
+                 .ord_type = OrdType::Limit,
+                 .price = Uint128::from_u64(10000ULL),
+                 .tif = TimeInForce::Gtc,
+                 .post_only = true,
+                 .reduce_only = true,
+             })
+              .has_value());
+    CHECK(ws.mass_cancel(99ULL, 5U, Side::Buy, true).has_value());
+    CHECK(ws.mass_cancel(100ULL).has_value());
+
+    auto r1 = ws.read_server_frame();
+    CHECK(r1.has_value() && r1->kind == WsServerFrameKind::MassCancelReport);
+    CHECK(r1->payload["orders"] == 3 && r1->payload["triggersCancelled"] == 1);
+
+    auto r2 = ws.read_server_frame();
+    CHECK(r2.has_value() && r2->kind == WsServerFrameKind::MassCancelRejected);
+    CHECK(r2->payload["reason"] == "SessionNotOpen");
+
+    MockStream verifier;
+    verifier.push_rx(raw_mock->tx_bytes());
+
+    auto f1 = read_ws_frame(verifier);
+    CHECK(f1.has_value());
+    auto j1 = nlohmann::json::parse(f1->payload);
+    CHECK(j1["type"] == "newOrder" && j1["postOnly"] == true && j1["reduceOnly"] == true);
+
+    auto f2 = read_ws_frame(verifier);
+    CHECK(f2.has_value());
+    auto j2 = nlohmann::json::parse(f2->payload);
+    CHECK(j2["type"] == "massCancel" && j2["reqId"] == "99" && j2["instrument"] == 5 &&
+          j2["side"] == "buy" && j2["triggers"] == true);
+
+    auto f3 = read_ws_frame(verifier);
+    CHECK(f3.has_value());
+    auto j3 = nlohmann::json::parse(f3->payload);
+    CHECK(j3["type"] == "massCancel" && j3["reqId"] == "100" && !j3.contains("instrument") &&
+          !j3.contains("side") && !j3.contains("triggers"));
   }
 
   return 0;

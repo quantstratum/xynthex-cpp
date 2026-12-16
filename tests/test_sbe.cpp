@@ -68,22 +68,51 @@ int main() {
     CHECK(std::get<FixpSequence>(*msg).next_seq_no == 42ULL);
   }
 
-  // 2. SBE-OE outbound block lengths & offsets (100..106)
+  // 2. SBE-OE outbound block lengths & offsets (100..107, schema version 4)
   {
+    CHECK(kXynthexVersion == 4U);
+    CHECK(kSbeSchemaVersion == 4U);
+
     const auto creds = encode_sbe_credentials({77U, CancelOnDisconnect::On, "tok"});
     auto h = decode_sbe_header(creds);
     CHECK(h && h->block_length == 5U && h->template_id == 100U && h->schema_id == 22617U &&
-           h->version == 3U);
+           h->version == 4U);
     CHECK(creds.size() == 8U + 5U + 2U + 3U);
 
     const auto no = encode_sbe_new_order({1001ULL, 5U, Side::Buy, 10ULL, OrdType::Limit,
-                                          Uint128::from_u64(10050ULL), TimeInForce::Gtc});
+                                          Uint128::from_u64(10050ULL), TimeInForce::Gtc,
+                                          static_cast<uint8_t>(kExecInstPostOnly | kExecInstReduceOnly)});
     h = decode_sbe_header(no);
-    CHECK(h && h->block_length == 39U && h->template_id == 101U);
-    CHECK(no.size() == 8U + 39U);
+    CHECK(h && h->block_length == 40U && h->template_id == 101U && h->version == 4U);
+    CHECK(no.size() == 8U + 40U);
     CHECK(no[8U + 12U] == 0U);  // side = Buy (0-based wire enum)
     CHECK(no[8U + 21U] == 0U);  // ordType = Limit (0-based wire enum)
     CHECK(no[8U + 38U] == 0U);  // tif = GTC (0-based wire enum)
+    CHECK(no[8U + 39U] == 0x03U);  // execInst = postOnly | reduceOnly
+
+    // Decode v4 NewOrder (blockLength 40)
+    auto dec_no_v4 = decode_sbe_new_order(no);
+    CHECK(dec_no_v4.has_value());
+    CHECK(dec_no_v4->cl_ord_id == 1001ULL && dec_no_v4->instrument == 5U &&
+          dec_no_v4->exec_inst == 0x03U);
+
+    // Backwards-compatible decode of v3 NewOrder (blockLength 39)
+    std::vector<uint8_t> no_v3(no.begin(), no.begin() + 8 + 39);
+    put_u16(no_v3, 0U, 39U);
+    put_u16(no_v3, 6U, 3U);
+    auto dec_no_v3 = decode_sbe_new_order(no_v3);
+    CHECK(dec_no_v3.has_value());
+    CHECK(dec_no_v3->cl_ord_id == 1001ULL && dec_no_v3->exec_inst == 0U);
+
+    // MassCancel (107), blockLength = 7
+    const auto mc = encode_sbe_mass_cancel({MassCancelScope::Instrument, 42U, MassCancelSide::Sell, true});
+    h = decode_sbe_header(mc);
+    CHECK(h && h->block_length == 7U && h->template_id == 107U && h->version == 4U);
+    CHECK(mc.size() == 8U + 7U);
+    CHECK(mc[8U + 0U] == 1U);   // scope = Instrument
+    CHECK(mc[8U + 1U] == 42U);  // instrument LE byte 0
+    CHECK(mc[8U + 5U] == 1U);   // side = Sell
+    CHECK(mc[8U + 6U] == 1U);   // triggers = true
 
     const auto co = encode_sbe_cancel_order({CancelBy::OrderId, 9001ULL, 0ULL});
     h = decode_sbe_header(co);
@@ -148,6 +177,35 @@ int main() {
     auto dec_fill = decode_sbe_oe_message(fill);
     CHECK(dec_fill.has_value() && std::holds_alternative<SbeFill>(*dec_fill));
     CHECK(std::get<SbeFill>(*dec_fill).trade_id == 555ULL);
+
+    // MassCancelReport (130), blockLength = 63
+    auto mcr = make_sbe(63U, 130U, kXynthexSchemaId, kXynthexVersion);
+    put_u64(mcr, 8U + 0U, 200ULL);   // acctSeq
+    put_u64(mcr, 8U + 33U, 999ULL);  // reqRef
+    put_u32(mcr, 8U + 41U, 7U);      // reqSession
+    mcr[8U + 45U] = 1U;              // scope = Instrument
+    put_u32(mcr, 8U + 46U, 42U);     // instrument
+    mcr[8U + 50U] = 2U;              // side = Both
+    mcr[8U + 51U] = 1U;              // triggers = true
+    mcr[8U + 52U] = 0U;              // outcome = Applied
+    put_u32(mcr, 8U + 53U, 11U);     // orders
+    put_u32(mcr, 8U + 57U, 3U);      // triggersCancelled
+    put_u16(mcr, 8U + 61U, 0U);      // reason
+    auto dec_mcr = decode_sbe_oe_message(mcr);
+    CHECK(dec_mcr.has_value() && std::holds_alternative<SbeMassCancelReport>(*dec_mcr));
+    const auto& r = std::get<SbeMassCancelReport>(*dec_mcr);
+    CHECK(r.rpt.acct_seq == 200ULL && r.req_ref == 999ULL && r.req_session == 7U);
+    CHECK(r.scope == MassCancelScope::Instrument && r.instrument == 42U);
+    CHECK(r.side == MassCancelSide::Both && r.triggers && r.outcome == MassCancelOutcome::Applied);
+    CHECK(r.orders == 11U && r.triggers_cancelled == 3U && r.reason == 0U);
+
+    // OrderDone (114) with CancelReason::ReduceOnly (10)
+    auto done = make_sbe(89U, 114U, kXynthexSchemaId, kXynthexVersion);
+    done[8U + 87U] = 1U;  // Cancelled
+    done[8U + 88U] = static_cast<uint8_t>(CancelReason::ReduceOnly);
+    auto dec_done = decode_sbe_oe_message(done);
+    CHECK(dec_done.has_value() && std::holds_alternative<SbeOrderDone>(*dec_done));
+    CHECK(std::get<SbeOrderDone>(*dec_done).cancel_reason == 10U);
   }
 
   // 4. SBE-MD decoding: MdLogonAck (2), InstrumentDefinition (8), BookSnapshot (10), Trade (12)
@@ -218,6 +276,7 @@ int main() {
     CHECK(res.has_value());
     CHECK(res->keepalive_interval == 30000U);
     CHECK(res->next_seq_no == 1ULL);
+    CHECK(oe.mass_cancel({MassCancelScope::All, 0U, MassCancelSide::Both, true}).has_value());
   }
 
   return 0;

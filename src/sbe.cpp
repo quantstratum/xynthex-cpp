@@ -454,7 +454,7 @@ Result<FixpMessage> decode_fixp_message(std::span<const uint8_t> sbe_bytes) {
 }
 
 // ============================================================================
-// SBE-MD Encoding / Decoding (Schema 22617, Version 3, IDs 1..24)
+// SBE-MD Encoding / Decoding (Schema 22617, Version 4, IDs 1..24)
 // ============================================================================
 
 std::vector<uint8_t> encode_sbe_md_logon(std::string_view token) {
@@ -861,7 +861,7 @@ Result<SbeMdMessage> decode_sbe_md_message(std::span<const uint8_t> sbe_bytes) {
 }
 
 // ============================================================================
-// SBE-OE Encoding / Decoding (Schema 22617, Version 3, IDs 100..129)
+// SBE-OE Encoding / Decoding (Schema 22617, Version 4, IDs 100..130)
 // ============================================================================
 
 std::vector<uint8_t> encode_sbe_credentials(const SbeCredentials& msg) {
@@ -873,7 +873,7 @@ std::vector<uint8_t> encode_sbe_credentials(const SbeCredentials& msg) {
 }
 
 std::vector<uint8_t> encode_sbe_new_order(const SbeNewOrder& msg) {
-  auto buf = begin_sbe_message(39U, 101U, kXynthexSchemaId, kXynthexVersion);
+  auto buf = begin_sbe_message(40U, 101U, kXynthexSchemaId, kXynthexVersion);
   write_u64_le(buf, kSbeHeaderSize + 0U, msg.cl_ord_id);
   write_u32_le(buf, kSbeHeaderSize + 8U, msg.instrument);
   buf[kSbeHeaderSize + 12U] = sbe_wire_side(msg.side);
@@ -881,7 +881,58 @@ std::vector<uint8_t> encode_sbe_new_order(const SbeNewOrder& msg) {
   buf[kSbeHeaderSize + 21U] = sbe_wire_ord_type(msg.ord_type);
   write_ticks128(buf, kSbeHeaderSize + 22U, msg.price);
   buf[kSbeHeaderSize + 38U] = sbe_wire_tif(msg.tif);
+  buf[kSbeHeaderSize + 39U] = msg.exec_inst;
   return buf;
+}
+
+Result<SbeNewOrder> decode_sbe_new_order(std::span<const uint8_t> sbe_bytes) {
+  auto hdr = decode_sbe_header(sbe_bytes);
+  if (!hdr) return std::unexpected(hdr.error());
+  if (hdr->schema_id != kXynthexSchemaId || hdr->template_id != 101U) {
+    return std::unexpected(Error::make(ErrorCode::ProtocolError, "expected SBE NewOrder (101)"));
+  }
+  if (auto ok = require_block(*hdr, sbe_bytes, 39U); !ok) return std::unexpected(ok.error());
+  const auto blk = sbe_bytes.subspan(kSbeHeaderSize, hdr->block_length);
+
+  Side side = Side::Buy;
+  if (blk[12U] == 0U) {
+    side = Side::Buy;
+  } else if (blk[12U] == 1U) {
+    side = Side::Sell;
+  } else {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "invalid SBE NewOrder side"));
+  }
+
+  OrdType ord_type = OrdType::Limit;
+  if (blk[21U] == 0U) {
+    ord_type = OrdType::Limit;
+  } else if (blk[21U] == 1U) {
+    ord_type = OrdType::Market;
+  } else {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "invalid SBE NewOrder ordType"));
+  }
+
+  TimeInForce tif = TimeInForce::Gtc;
+  if (blk[38U] == 0U) {
+    tif = TimeInForce::Gtc;
+  } else if (blk[38U] == 1U) {
+    tif = TimeInForce::Ioc;
+  } else if (blk[38U] == 2U) {
+    tif = TimeInForce::Fok;
+  } else {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "invalid SBE NewOrder tif"));
+  }
+
+  return SbeNewOrder{
+      .cl_ord_id = read_u64_le(blk, 0U),
+      .instrument = read_u32_le(blk, 8U),
+      .side = side,
+      .qty = read_u64_le(blk, 13U),
+      .ord_type = ord_type,
+      .price = read_ticks128(blk, 22U),
+      .tif = tif,
+      .exec_inst = hdr->block_length >= 40U ? blk[39U] : uint8_t{0U},
+  };
 }
 
 std::vector<uint8_t> encode_sbe_cancel_order(const SbeCancelOrder& msg) {
@@ -928,6 +979,15 @@ std::vector<uint8_t> encode_sbe_place_trigger(const SbePlaceTrigger& msg) {
 std::vector<uint8_t> encode_sbe_cancel_trigger(uint64_t cl_ord_id) {
   auto buf = begin_sbe_message(8U, 106U, kXynthexSchemaId, kXynthexVersion);
   write_u64_le(buf, kSbeHeaderSize + 0U, cl_ord_id);
+  return buf;
+}
+
+std::vector<uint8_t> encode_sbe_mass_cancel(const SbeMassCancel& msg) {
+  auto buf = begin_sbe_message(7U, 107U, kXynthexSchemaId, kXynthexVersion);
+  buf[kSbeHeaderSize + 0U] = static_cast<uint8_t>(msg.scope);
+  write_u32_le(buf, kSbeHeaderSize + 1U, msg.instrument);
+  buf[kSbeHeaderSize + 5U] = static_cast<uint8_t>(msg.side);
+  buf[kSbeHeaderSize + 6U] = msg.triggers ? 1U : 0U;
   return buf;
 }
 
@@ -1064,6 +1124,31 @@ Result<SbeOeMessage> decode_sbe_oe_message(std::span<const uint8_t> sbe_bytes) {
     case 129U: {
       if (auto ok = require_block(*hdr, sbe_bytes, 41U); !ok) return std::unexpected(ok.error());
       return SbeTriggerDeferred{read_rpt_hdr(blk), read_u64_le(blk, 33U)};
+    }
+    case 130U: {
+      if (auto ok = require_block(*hdr, sbe_bytes, 63U); !ok) return std::unexpected(ok.error());
+      if (blk[45U] > 1U) {
+        return std::unexpected(Error::make(ErrorCode::ParseError, "invalid MassCancelReport scope"));
+      }
+      if (blk[50U] > 2U) {
+        return std::unexpected(Error::make(ErrorCode::ParseError, "invalid MassCancelReport side"));
+      }
+      if (blk[52U] > 1U) {
+        return std::unexpected(Error::make(ErrorCode::ParseError, "invalid MassCancelReport outcome"));
+      }
+      return SbeMassCancelReport{
+          .rpt = read_rpt_hdr(blk),
+          .req_ref = read_u64_le(blk, 33U),
+          .req_session = read_u32_le(blk, 41U),
+          .scope = static_cast<MassCancelScope>(blk[45U]),
+          .instrument = read_u32_le(blk, 46U),
+          .side = static_cast<MassCancelSide>(blk[50U]),
+          .triggers = blk[51U] != 0U,
+          .outcome = static_cast<MassCancelOutcome>(blk[52U]),
+          .orders = read_u32_le(blk, 53U),
+          .triggers_cancelled = read_u32_le(blk, 57U),
+          .reason = read_u16_le(blk, 61U),
+      };
     }
     default:
       return std::unexpected(Error::make(ErrorCode::Unsupported, "unknown SBE-OE template id"));
@@ -1243,6 +1328,10 @@ Result<void> SbeOeClient::place_trigger(const SbePlaceTrigger& req) {
 
 Result<void> SbeOeClient::cancel_trigger(uint64_t cl_ord_id) {
   return send_raw(encode_sbe_cancel_trigger(cl_ord_id));
+}
+
+Result<void> SbeOeClient::mass_cancel(const SbeMassCancel& req) {
+  return send_raw(encode_sbe_mass_cancel(req));
 }
 
 Result<void> SbeOeClient::send_sequence(uint64_t next_seq_no) {

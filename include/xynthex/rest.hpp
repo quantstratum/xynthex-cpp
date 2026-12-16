@@ -119,6 +119,109 @@ struct BookAnswer {
   nlohmann::json raw;
 };
 
+/// Resting open order returned by `/api/v1/orders` and `/api/v1/orders/{orderId}`.
+struct OpenOrder {
+  uint64_t order_id{0};
+  uint64_t cl_ord_id{0};
+  uint32_t session{0};
+  uint32_t instrument{0};
+  Side side{Side::Buy};
+  Uint128 price{};
+  uint64_t leaves{0};
+  uint64_t cum_qty{0};
+  std::string status;
+  nlohmann::json raw;
+};
+
+/// Response from `GET /api/v1/orders`.
+struct OrdersAnswer {
+  std::vector<OpenOrder> orders;
+  nlohmann::json raw;
+};
+
+/// Response from `GET /api/v1/orders/{orderId}` and `GET /api/v1/client-orders/{clOrdId}`.
+struct OrderView {
+  std::optional<OpenOrder> order;
+  std::vector<nlohmann::json> reports;
+  nlohmann::json raw;
+};
+
+/// Response from REST order and trigger mutation endpoints (HTTP 200 or 202).
+struct OrderAnswer {
+  std::string outcome;
+  std::optional<std::string> reason;
+  std::optional<uint64_t> order_id;
+  std::optional<uint64_t> cl_ord_id;
+  std::optional<uint64_t> trigger_id;
+  std::optional<std::string> status;
+  std::optional<uint64_t> cum_qty;
+  std::optional<uint64_t> leaves;
+  std::vector<nlohmann::json> reports;
+  nlohmann::json raw;
+};
+
+/// Response from `DELETE /api/v1/orders` (HTTP 200 or 202).
+struct MassCancelAnswer {
+  std::string outcome;
+  std::optional<std::string> reason;
+  std::optional<uint32_t> orders;
+  std::optional<uint32_t> triggers_cancelled;
+  std::vector<nlohmann::json> reports;
+  nlohmann::json raw;
+};
+
+/// Response from `GET /api/v1/fills`.
+struct FillsAnswer {
+  std::vector<nlohmann::json> fills;
+  uint64_t through{0};
+  uint64_t latest{0};
+  std::optional<uint64_t> oldest;
+  nlohmann::json raw;
+};
+
+/// Response from `GET /api/v1/session` and `DELETE /api/v1/session`.
+struct SessionAnswer {
+  std::optional<uint32_t> session;
+  std::optional<std::string> cod;
+  std::optional<bool> closed;
+  nlohmann::json raw;
+};
+
+/// Request body for `POST /api/v1/orders`.
+struct NewOrderBody {
+  uint64_t cl_ord_id{0};
+  uint32_t instrument{0};
+  Side side{Side::Buy};
+  uint64_t qty{0};
+  OrdType ord_type{OrdType::Limit};
+  std::optional<Uint128> price;
+  std::optional<TimeInForce> tif;
+  bool post_only{false};
+  bool reduce_only{false};
+};
+
+/// Request body for `PUT /api/v1/orders/{orderId}` and `PUT /api/v1/client-orders/{clOrdId}`.
+struct ReplaceBody {
+  Uint128 price{};
+  uint64_t qty{0};
+};
+
+/// Request body for `POST /api/v1/triggers`.
+struct PlaceTriggerBody {
+  uint64_t cl_ord_id{0};
+  uint32_t instrument{0};
+  Side side{Side::Buy};
+  uint64_t qty{0};
+  TriggerSource source{TriggerSource::Last};
+  TriggerOp op{TriggerOp::AtOrAbove};
+  Uint128 level{};
+  OrdType ord_type{OrdType::Limit};
+  std::optional<Uint128> price;
+  std::optional<TimeInForce> tif;
+  bool reduce_only{false};
+  std::optional<uint64_t> oco;
+};
+
 /// URL-encode a query parameter or path segment (RFC 3986 unreserved characters).
 [[nodiscard]] std::string url_encode(std::string_view input);
 
@@ -144,6 +247,11 @@ class RestClient {
   [[nodiscard]] Result<nlohmann::json> get_json(std::string_view path_and_query,
                                                 bool require_auth = true) const;
 
+  /// Perform a raw HTTP request (GET, POST, PUT, DELETE) with optional JSON body.
+  [[nodiscard]] Result<nlohmann::json> request_json(
+      std::string_view method, std::string_view path_and_query, bool require_auth = true,
+      const std::optional<nlohmann::json>& body = std::nullopt) const;
+
   // Public endpoints
   [[nodiscard]] Result<AuthConfig> auth_config() const;
   [[nodiscard]] Result<StatusAnswer> status() const;
@@ -166,11 +274,34 @@ class RestClient {
   [[nodiscard]] Result<nlohmann::json> triggers() const;
   [[nodiscard]] Result<nlohmann::json> equity() const;
 
+  // REST Order Entry, Triggers, Fills & Session (v1.1.4)
+  [[nodiscard]] Result<OrdersAnswer> orders() const;
+  [[nodiscard]] Result<OrderAnswer> place_order(const NewOrderBody& body) const;
+  [[nodiscard]] Result<MassCancelAnswer> mass_cancel_orders(
+      std::optional<uint32_t> instrument = std::nullopt,
+      std::optional<Side> side = std::nullopt,
+      std::optional<bool> triggers = std::nullopt) const;
+  [[nodiscard]] Result<OrderView> order_by_id(uint64_t order_id) const;
+  [[nodiscard]] Result<OrderAnswer> replace_order_by_id(uint64_t order_id,
+                                                        const ReplaceBody& body) const;
+  [[nodiscard]] Result<OrderAnswer> cancel_order_by_id(uint64_t order_id) const;
+  [[nodiscard]] Result<OrderView> order_by_client_id(uint64_t cl_ord_id) const;
+  [[nodiscard]] Result<OrderAnswer> replace_order_by_client_id(uint64_t cl_ord_id,
+                                                               const ReplaceBody& body) const;
+  [[nodiscard]] Result<OrderAnswer> cancel_order_by_client_id(uint64_t cl_ord_id) const;
+  [[nodiscard]] Result<OrderAnswer> place_trigger(const PlaceTriggerBody& body) const;
+  [[nodiscard]] Result<OrderAnswer> cancel_trigger(uint64_t cl_ord_id) const;
+  [[nodiscard]] Result<FillsAnswer> fills(std::optional<uint64_t> from = std::nullopt,
+                                          std::optional<uint32_t> limit = std::nullopt) const;
+  [[nodiscard]] Result<SessionAnswer> session() const;
+  [[nodiscard]] Result<SessionAnswer> close_session() const;
+
  private:
   RestClient(std::string host, uint16_t port, std::string bearer_token, StreamFactory factory);
 
-  [[nodiscard]] Result<HttpResponse> perform_get(std::string_view path_and_query,
-                                                 bool require_auth) const;
+  [[nodiscard]] Result<HttpResponse> perform_request(
+      std::string_view method, std::string_view path_and_query, bool require_auth,
+      std::optional<std::string_view> json_body = std::nullopt) const;
 
   std::string host_;
   uint16_t port_{443};

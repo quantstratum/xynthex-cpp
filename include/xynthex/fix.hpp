@@ -41,6 +41,7 @@ enum class FixMsgKind : uint8_t {
   BusinessMessageReject,  // j
   SecurityList,           // y
   SecurityStatus,         // f
+  OrderMassCancelReport,  // r
   AccountReportStatus,    // U2
   LiquidationReport,      // U3
 };
@@ -82,6 +83,7 @@ struct FixExecutionReport {
   std::string last_px;        // 31
   std::string price;          // 44
   std::string text;           // 58
+  std::string oco_group;      // 20021
   FixMessage raw;
 };
 
@@ -124,6 +126,26 @@ struct FixLiquidationReport {
   FixMessage raw;
 };
 
+/// Typed OrderMassCancelReport (35=r).
+struct FixMassCancelReport {
+  std::string cl_ord_id;              // 11
+  std::string order_id;               // 37 ("NONE")
+  std::string request_type;           // 530 ("1" or "7")
+  std::string response;               // 531 ("1"/"7" on success, "0" on reject)
+  std::string reject_reason;          // 532 (on reject)
+  std::string total_affected_orders;  // 533 (on success)
+  std::string symbol;                 // 55
+  std::string security_id;            // 48
+  std::string security_id_source;     // 22
+  std::string side;                   // 54
+  std::string transact_time;          // 60
+  std::string text;                   // 58
+  std::string account_seq;            // 20002
+  std::string account_report_req_id;  // 20003
+  std::string owner_session;          // 20006
+  FixMessage raw;
+};
+
 /// Parameters for NewOrderSingle (35=D).
 struct FixNewOrderSingle {
   uint64_t cl_ord_id{0};
@@ -135,9 +157,20 @@ struct FixNewOrderSingle {
   std::optional<std::string> price;       // 44
   std::optional<std::string> stop_px;     // 99
   std::optional<char> time_in_force;      // 59: 1=GTC, 3=IOC, 4=FOK
-  std::optional<char> exec_inst;          // 18: E=ReduceOnly
+  std::optional<std::string> exec_inst;   // 18: "6" (PostOnly), "E" (ReduceOnly), "6 E" (both)
   std::optional<uint8_t> trigger_source;  // 20019: 1=Last, 2=Mark, 3=Index
+  std::optional<uint64_t> oco_group;      // 20021: OCO group id (absent/0 for none)
   std::optional<std::string> account;     // 1
+  std::string transact_time;              // 60 (auto-filled UTC if empty)
+};
+
+/// Parameters for OrderMassCancelRequest (35=q).
+struct FixMassCancelRequest {
+  uint64_t cl_ord_id{0};                  // 11
+  char request_type{'7'};                 // 530: '1' = instrument, '7' = all
+  std::string symbol;                     // 55 (conditional on 530=1)
+  std::optional<uint32_t> security_id;    // 48 (sets 22=8; conditional on 530=1)
+  std::optional<Side> side;               // 54: optional '1'/'2'
   std::string transact_time;              // 60 (auto-filled UTC if empty)
 };
 
@@ -191,6 +224,7 @@ struct FixReplaceOrder {
 [[nodiscard]] Result<FixBusinessMessageReject> parse_business_message_reject(const FixMessage& msg);
 [[nodiscard]] Result<FixAccountReportStatus> parse_account_report_status(const FixMessage& msg);
 [[nodiscard]] Result<FixLiquidationReport> parse_liquidation_report(const FixMessage& msg);
+[[nodiscard]] Result<FixMassCancelReport> parse_mass_cancel_report(const FixMessage& msg);
 
 /// FIX 4.4 client over TLS (or injectable ByteStream).
 class FixClient {
@@ -216,6 +250,7 @@ class FixClient {
   [[nodiscard]] Result<void> new_order_single(const FixNewOrderSingle& req);
   [[nodiscard]] Result<void> cancel_order(const FixCancelOrder& req);
   [[nodiscard]] Result<void> replace_order(const FixReplaceOrder& req);
+  [[nodiscard]] Result<void> mass_cancel_request(const FixMassCancelRequest& req);
   [[nodiscard]] Result<void> security_list_request(
       std::string_view req_id, std::optional<char> subscription_request_type = std::nullopt);
   [[nodiscard]] Result<void> account_report_request(std::string_view req_id,

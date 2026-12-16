@@ -25,7 +25,8 @@ inline constexpr size_t kSbeMdMaxFrameBytes = 65536U;
 inline constexpr uint16_t kFixpSchemaId = 2748U;
 inline constexpr uint16_t kFixpVersion = 0U;
 inline constexpr uint16_t kXynthexSchemaId = 22617U;
-inline constexpr uint16_t kXynthexVersion = 3U;
+inline constexpr uint16_t kXynthexVersion = 4U;
+inline constexpr uint16_t kSbeSchemaVersion = kXynthexVersion;
 
 /// 8-byte little-endian SBE message header.
 struct SbeHeader {
@@ -177,7 +178,7 @@ using FixpMessage =
 [[nodiscard]] Result<FixpMessage> decode_fixp_message(std::span<const uint8_t> sbe_bytes);
 
 // ============================================================================
-// SBE-MD Templates (Schema 22617, Version 3, IDs 1..24)
+// SBE-MD Templates (Schema 22617, Version 4, IDs 1..24)
 // ============================================================================
 
 struct SbeMdLogon {
@@ -407,7 +408,7 @@ using SbeMdMessage =
 [[nodiscard]] Result<SbeMdMessage> decode_sbe_md_message(std::span<const uint8_t> sbe_bytes);
 
 // ============================================================================
-// SBE-OE Templates (Schema 22617, Version 3, IDs 100..129)
+// SBE-OE Templates (Schema 22617, Version 4, IDs 100..130)
 // ============================================================================
 
 /// Common 33-byte report header (`RPT_HDR`).
@@ -447,6 +448,14 @@ struct SbeNewOrder {
   OrdType ord_type{OrdType::Limit};
   Uint128 price{};
   TimeInForce tif{TimeInForce::Gtc};
+  uint8_t exec_inst{0};
+};
+
+struct SbeMassCancel {
+  MassCancelScope scope{MassCancelScope::All};
+  uint32_t instrument{0};
+  MassCancelSide side{MassCancelSide::Both};
+  bool triggers{false};
 };
 
 struct SbeCancelOrder {
@@ -631,20 +640,36 @@ struct SbeTriggerDeferred {
   uint64_t trigger_id{0};
 };
 
+struct SbeMassCancelReport {
+  SbeReportHeader rpt;
+  uint64_t req_ref{0};
+  uint32_t req_session{0};
+  MassCancelScope scope{MassCancelScope::All};
+  uint32_t instrument{0};
+  MassCancelSide side{MassCancelSide::Both};
+  bool triggers{false};
+  MassCancelOutcome outcome{MassCancelOutcome::Applied};
+  uint32_t orders{0};
+  uint32_t triggers_cancelled{0};
+  uint16_t reason{0};
+};
+
 using SbeOeMessage =
     std::variant<FixpMessage, SbeSessionInfo, SbeOrderAccepted, SbeOrderRejected, SbeFill,
                  SbeOrderDone, SbeOrderReplaced, SbeReplaceRejected, SbeCancelRejected,
                  SbeEdgeReject, SbeReplayGap, SbeReplayComplete, SbeSessionClosed, SbeAdlClose,
                  SbeLiquidationStatus, SbeOrderRunEnded, SbeTriggerAccepted, SbeTriggerRejected,
-                 SbeTriggerFired, SbeTriggerCancelled, SbeTriggerDeferred>;
+                 SbeTriggerFired, SbeTriggerCancelled, SbeTriggerDeferred, SbeMassCancelReport>;
 
 [[nodiscard]] std::vector<uint8_t> encode_sbe_credentials(const SbeCredentials& msg);
 [[nodiscard]] std::vector<uint8_t> encode_sbe_new_order(const SbeNewOrder& msg);
+[[nodiscard]] Result<SbeNewOrder> decode_sbe_new_order(std::span<const uint8_t> sbe_bytes);
 [[nodiscard]] std::vector<uint8_t> encode_sbe_cancel_order(const SbeCancelOrder& msg);
 [[nodiscard]] std::vector<uint8_t> encode_sbe_replace_order(const SbeReplaceOrder& msg);
 [[nodiscard]] std::vector<uint8_t> encode_sbe_report_replay_request(uint64_t from);
 [[nodiscard]] std::vector<uint8_t> encode_sbe_place_trigger(const SbePlaceTrigger& msg);
 [[nodiscard]] std::vector<uint8_t> encode_sbe_cancel_trigger(uint64_t cl_ord_id);
+[[nodiscard]] std::vector<uint8_t> encode_sbe_mass_cancel(const SbeMassCancel& msg);
 [[nodiscard]] Result<SbeOeMessage> decode_sbe_oe_message(std::span<const uint8_t> sbe_bytes);
 
 // ============================================================================
@@ -694,6 +719,7 @@ class SbeOeClient {
   [[nodiscard]] Result<void> report_replay_request(uint64_t from);
   [[nodiscard]] Result<void> place_trigger(const SbePlaceTrigger& req);
   [[nodiscard]] Result<void> cancel_trigger(uint64_t cl_ord_id);
+  [[nodiscard]] Result<void> mass_cancel(const SbeMassCancel& req);
   [[nodiscard]] Result<void> send_sequence(uint64_t next_seq_no);
   [[nodiscard]] Result<void> send_heartbeat();
   [[nodiscard]] Result<void> terminate(uint8_t code = 0, std::string_view reason = {});

@@ -39,6 +39,7 @@ FixMsgKind fix_msg_kind(std::string_view msg_type) noexcept {
   if (msg_type == "j") return FixMsgKind::BusinessMessageReject;
   if (msg_type == "y") return FixMsgKind::SecurityList;
   if (msg_type == "f") return FixMsgKind::SecurityStatus;
+  if (msg_type == "r") return FixMsgKind::OrderMassCancelReport;
   if (msg_type == "U2") return FixMsgKind::AccountReportStatus;
   if (msg_type == "U3") return FixMsgKind::LiquidationReport;
   return FixMsgKind::Unknown;
@@ -205,6 +206,7 @@ Result<FixExecutionReport> parse_execution_report(const FixMessage& msg) {
   r.last_px = get_or_empty(msg, 31U);
   r.price = get_or_empty(msg, 44U);
   r.text = get_or_empty(msg, 58U);
+  r.oco_group = get_or_empty(msg, 20021U);
   r.raw = msg;
   return r;
 }
@@ -262,6 +264,31 @@ Result<FixLiquidationReport> parse_liquidation_report(const FixMessage& msg) {
   r.state = get_or_empty(msg, 20010U);
   r.outcome = get_or_empty(msg, 20011U);
   r.text = get_or_empty(msg, 58U);
+  r.raw = msg;
+  return r;
+}
+
+Result<FixMassCancelReport> parse_mass_cancel_report(const FixMessage& msg) {
+  if (msg.kind != FixMsgKind::OrderMassCancelReport) {
+    return std::unexpected(
+        Error::make(ErrorCode::ProtocolError, "expected OrderMassCancelReport (r)"));
+  }
+  FixMassCancelReport r;
+  r.cl_ord_id = get_or_empty(msg, 11U);
+  r.order_id = get_or_empty(msg, 37U);
+  r.request_type = get_or_empty(msg, 530U);
+  r.response = get_or_empty(msg, 531U);
+  r.reject_reason = get_or_empty(msg, 532U);
+  r.total_affected_orders = get_or_empty(msg, 533U);
+  r.symbol = get_or_empty(msg, 55U);
+  r.security_id = get_or_empty(msg, 48U);
+  r.security_id_source = get_or_empty(msg, 22U);
+  r.side = get_or_empty(msg, 54U);
+  r.transact_time = get_or_empty(msg, 60U);
+  r.text = get_or_empty(msg, 58U);
+  r.account_seq = get_or_empty(msg, 20002U);
+  r.account_report_req_id = get_or_empty(msg, 20003U);
+  r.owner_session = get_or_empty(msg, 20006U);
   r.raw = msg;
   return r;
 }
@@ -451,11 +478,14 @@ Result<void> FixClient::new_order_single(const FixNewOrderSingle& req) {
   if (req.time_in_force.has_value()) {
     fields.push_back(FixField{59U, std::string(1U, *req.time_in_force)});
   }
-  if (req.exec_inst.has_value()) {
-    fields.push_back(FixField{18U, std::string(1U, *req.exec_inst)});
+  if (req.exec_inst.has_value() && !req.exec_inst->empty()) {
+    fields.push_back(FixField{18U, *req.exec_inst});
   }
   if (req.trigger_source.has_value()) {
     fields.push_back(FixField{20019U, std::to_string(*req.trigger_source)});
+  }
+  if (req.oco_group.has_value() && *req.oco_group != 0ULL) {
+    fields.push_back(FixField{20021U, std::to_string(*req.oco_group)});
   }
   return send_message("D", fields);
 }
@@ -513,6 +543,36 @@ Result<void> FixClient::replace_order(const FixReplaceOrder& req) {
     fields.push_back(FixField{59U, std::string(1U, *req.time_in_force)});
   }
   return send_message("G", fields);
+}
+
+Result<void> FixClient::mass_cancel_request(const FixMassCancelRequest& req) {
+  if (req.cl_ord_id == 0ULL) {
+    return std::unexpected(Error::make(ErrorCode::InvalidArgument, "FIX ClOrdID must be >= 1"));
+  }
+  if (req.request_type != '1' && req.request_type != '7') {
+    return std::unexpected(
+        Error::make(ErrorCode::InvalidArgument, "FIX MassCancelRequestType must be '1' or '7'"));
+  }
+  if (req.request_type == '1' && req.symbol.empty() && !req.security_id.has_value()) {
+    return std::unexpected(Error::make(
+        ErrorCode::InvalidArgument, "FIX instrument mass cancel requires symbol or security_id"));
+  }
+  std::vector<FixField> fields;
+  fields.push_back(FixField{11U, std::to_string(req.cl_ord_id)});
+  fields.push_back(FixField{530U, std::string(1U, req.request_type)});
+  if (!req.symbol.empty()) {
+    fields.push_back(FixField{55U, req.symbol});
+  }
+  if (req.security_id.has_value()) {
+    fields.push_back(FixField{48U, std::to_string(*req.security_id)});
+    fields.push_back(FixField{22U, "8"});
+  }
+  if (req.side.has_value()) {
+    fields.push_back(FixField{54U, std::string(1U, side_to_fix(*req.side))});
+  }
+  fields.push_back(
+      FixField{60U, req.transact_time.empty() ? format_fix_utc_now() : req.transact_time});
+  return send_message("q", fields);
 }
 
 Result<void> FixClient::security_list_request(std::string_view req_id,

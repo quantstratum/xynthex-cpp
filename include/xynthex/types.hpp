@@ -106,7 +106,7 @@ struct Dec128 {
   [[nodiscard]] static Result<Dec128> from_string(std::string_view text);
 };
 
-/// Unified Xynthex reason codes (S1, 0..31).
+/// Unified Xynthex reason codes (S1, 0..33).
 enum class ReasonCode : uint8_t {
   UnknownInstrument = 0,
   NotActive = 1,
@@ -140,10 +140,60 @@ enum class ReasonCode : uint8_t {
   UnknownAccount = 29,
   NotExternal = 30,
   ReduceOnly = 31,
+  PostOnlyWouldCross = 32,
+  ReduceOnlyWouldIncrease = 33,
 };
 
 [[nodiscard]] std::string_view reason_code_name(ReasonCode code) noexcept;
+[[nodiscard]] inline std::string_view to_string(ReasonCode code) noexcept {
+  return reason_code_name(code);
+}
 [[nodiscard]] std::optional<ReasonCode> reason_code_from_u16(uint16_t raw) noexcept;
+
+/// Why an order ended cancelled (matches SBE OrderDone.cancelReason 0..10).
+enum class CancelReason : uint8_t {
+  Requested = 0,
+  IocRemainder = 1,
+  EngineAbort = 2,
+  ResidualRefused = 3,
+  SelfTradePrevention = 4,
+  MassCancel = 5,
+  Liquidation = 6,
+  AutoDeleverage = 7,
+  ReplaceRejected = 8,
+  SessionClose = 9,
+  ReduceOnly = 10,
+};
+
+[[nodiscard]] std::string_view cancel_reason_name(CancelReason reason) noexcept;
+[[nodiscard]] inline std::string_view to_string(CancelReason reason) noexcept {
+  return cancel_reason_name(reason);
+}
+[[nodiscard]] std::optional<CancelReason> cancel_reason_from_u8(uint8_t raw) noexcept;
+[[nodiscard]] std::string_view cancel_reason_to_ws(CancelReason reason) noexcept;
+
+/// Execution instruction bitmask flags for SBE NewOrder (101) execInst.
+inline constexpr uint8_t kExecInstPostOnly = 0x01U;
+inline constexpr uint8_t kExecInstReduceOnly = 0x02U;
+
+/// Scope for mass cancel requests and reports.
+enum class MassCancelScope : uint8_t {
+  All = 0,
+  Instrument = 1,
+};
+
+/// Side filter for mass cancel requests and reports.
+enum class MassCancelSide : uint8_t {
+  Buy = 0,
+  Sell = 1,
+  Both = 2,
+};
+
+/// Outcome of a mass cancel request.
+enum class MassCancelOutcome : uint8_t {
+  Applied = 0,
+  Rejected = 1,
+};
 
 /// Order side.
 enum class Side : uint8_t {

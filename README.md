@@ -17,12 +17,12 @@ Official ISO C++23 client library for [Xynthex](https://github.com/quantstratum/
 
 ## Key Features
 
-- **All Five Xynthex TLS Gateways in One Library**:
-  - **REST API** (`xynthex::RestClient`): Synchronous HTTP/1.1 over TLS for `/auth/config`, `/api/v1/status`, `/api/v1/run`, instrument definitions, L2 order books, trades, candles, reference data, marks, funding, triggers, and equity.
-  - **WebSocket** (`xynthex::WsClient`): Full RFC 6455 client over WSS with SHA-1/Base64 handshake verification, automatic `Ping`/`Pong` handling, market data and account subscriptions, order management, triggers, and report replay.
-  - **FIX 4.4** (`xynthex::FixClient`): Full SOH-delimited FIX 4.4 session and application client with `BeginString`/`BodyLength`/`CheckSum` validation, `ACC<account_id>` sender identity, sequence tracking, orders, cancels, replaces, security lists, and account/liquidation reports.
-  - **SBE Order Entry / FIXP** (`xynthex::SbeOeClient`): Binary low-latency order entry using SOFH (`0xEB50`) framing, FIXP session schema `2748` v0 (`Negotiate`/`Establish`/`Sequence`/`Retransmit`/`Terminate`), and Xynthex SBE schema `22617` v3 templates `100..129`.
-  - **SBE Market Data** (`xynthex::SbeMdClient`): Binary market data feed client using 4-byte little-endian length framing and Xynthex SBE schema `22617` v3 templates `1..24`.
+- **All Five Xynthex TLS Gateways in One Library (Xynthex v1.1.4)**:
+  - **REST API** (`xynthex::RestClient`): Synchronous HTTP/1.1 (`GET`/`POST`/`PUT`/`DELETE`) over TLS for `/auth/config`, `/api/v1/status`, `/api/v1/run`, instrument definitions, L2 order books, trades, candles, reference data, marks, funding, equity, full REST order entry (place/replace/cancel/query by order ID or client order ID, mass cancel), triggers (list/place/cancel), fills, and session management.
+  - **WebSocket** (`xynthex::WsClient`): Full RFC 6455 client over WSS with SHA-1/Base64 handshake verification, automatic `Ping`/`Pong` handling, market data and account subscriptions, order management (`postOnly`/`reduceOnly`), mass cancel (`massCancel`/`massCancelReport`/`massCancelRejected`), triggers, and report replay.
+  - **FIX 4.4** (`xynthex::FixClient`): Full SOH-delimited FIX 4.4 session and application client with `BeginString`/`BodyLength`/`CheckSum` validation, `ACC<account_id>` sender identity, sequence tracking, orders (`ExecInst` `"6"`/`"E"`/`"6 E"`, `OcoGroup` `20021`), cancels, replaces, mass cancel (`OrderMassCancelRequest` `q` / `OrderMassCancelReport` `r`), security lists, and account/liquidation reports.
+  - **SBE Order Entry / FIXP** (`xynthex::SbeOeClient`): Binary low-latency order entry using SOFH (`0xEB50`) framing, FIXP session schema `2748` v0 (`Negotiate`/`Establish`/`Sequence`/`Retransmit`/`Terminate`), and Xynthex SBE schema `22617` v4 templates `100..130` (`NewOrder` `execInst`, `MassCancel` `107`, `MassCancelReport` `130`).
+  - **SBE Market Data** (`xynthex::SbeMdClient`): Binary market data feed client using 4-byte little-endian length framing and Xynthex SBE schema `22617` v4 templates `1..24`.
 - **Modern ISO C++23 with Explicit Error Handling**:
   - Built strictly with `CMAKE_CXX_STANDARD 23` and `CMAKE_CXX_EXTENSIONS OFF`.
   - All fallible wire operations return `xynthex::Result<T>` (`std::expected<T, Error>`) carrying a categorized `ErrorCode`, human-readable message, and optional numeric `detail_code`, with zero exceptions on protocol wire paths.
@@ -32,8 +32,8 @@ Official ISO C++23 client library for [Xynthex](https://github.com/quantstratum/
   - All clients consume the abstract `xynthex::ByteStream` interface, enabling deterministic in-memory unit testing without network I/O.
 - **Exact Wire Numerics (Zero `double` Arithmetic)**:
   - Fixed-width `Uint128` (`Ticks128`), `Int128` (`Quanta128`), and `Dec128` (128-bit signed mantissa + `uint8_t` scale) preserve bit-exact prices, quantities, cash balances, fees, and Greeks with zero floating-point conversion or rounding drift.
-- **Unified S1 Reason Codes (`0..31`)**:
-  - `xynthex::ReasonCode` maps all 32 Xynthex S1 rejection and status codes (`UnknownInstrument` = 0 through `ReduceOnly` = 31) consistently across REST, WebSocket, FIX 4.4, SBE-OE, and SBE-MD, with `reason_code_name()` and `reason_code_from_u16()` helpers.
+- **Unified S1 Reason Codes (`0..33`)**:
+  - `xynthex::ReasonCode` maps all 34 Xynthex S1 rejection and status codes (`UnknownInstrument` = 0 through `PostOnlyWouldCross` = 32 and `ReduceOnlyWouldIncrease` = 33) consistently across REST, WebSocket, FIX 4.4, SBE-OE, and SBE-MD, with `reason_code_name()`, `to_string()`, and `reason_code_from_u16()` helpers, alongside `CancelReason` (`0..10`, including `ReduceOnly = 10`).
 
 ## Architecture
 
@@ -42,8 +42,8 @@ flowchart LR
     App["C++23 Strategy / Bot"] --> Rest["RestClient\n(HTTP/1.1 + TLS)"]
     App --> Ws["WsClient\n(RFC 6455 WSS + JSON)"]
     App --> Fix["FixClient\n(FIX 4.4 SOH + TLS)"]
-    App --> SbeOe["SbeOeClient\n(SOFH + FIXP 2748 v0\n+ SBE 22617 v3)"]
-    App --> SbeMd["SbeMdClient\n(4B LE + SBE 22617 v3)"]
+    App --> SbeOe["SbeOeClient\n(SOFH + FIXP 2748 v0\n+ SBE 22617 v4)"]
+    App --> SbeMd["SbeMdClient\n(4B LE + SBE 22617 v4)"]
 
     Rest --> Tls["TlsStream / ByteStream\n(RAII OpenSSL 3)"]
     Ws --> Tls
@@ -61,12 +61,12 @@ flowchart LR
 
 | Header | Primary Types & Functions | Role |
 |---|---|---|
-| [`xynthex/types.hpp`](./include/xynthex/types.hpp) | `ErrorCode`, `Error`, `Result<T>`, `Uint128`, `Int128`, `Dec128`, `ReasonCode`, `Side`, `OrdType`, `TimeInForce`, `CancelOnDisconnect`, `SubScope`, `parse_u64`, `parse_i64` | Core vocabulary types, exact 128-bit numerics, S1 reason codes (`0..31`), and wire enum helpers |
+| [`xynthex/types.hpp`](./include/xynthex/types.hpp) | `ErrorCode`, `Error`, `Result<T>`, `Uint128`, `Int128`, `Dec128`, `ReasonCode`, `CancelReason`, `MassCancelScope`, `MassCancelSide`, `MassCancelOutcome`, `Side`, `OrdType`, `TimeInForce`, `CancelOnDisconnect`, `SubScope`, `parse_u64`, `parse_i64` | Core vocabulary types, exact 128-bit numerics, S1 reason codes (`0..33`), cancel reasons (`0..10`), and wire enum helpers |
 | [`xynthex/tls.hpp`](./include/xynthex/tls.hpp) | `ByteStream`, `TlsConfig`, `TlsStream` | Abstract synchronous stream interface and RAII OpenSSL 3 TLS transport with SNI and verification |
-| [`xynthex/rest.hpp`](./include/xynthex/rest.hpp) | `RestClient`, `AuthConfig`, `StatusAnswer`, `RunAnswer`, `InstrumentDefinition`, `BookAnswer`, `CandleQuery`, `url_encode` | Synchronous HTTP/1.1 + TLS client for `/auth/config` and `/api/v1/*` endpoints |
+| [`xynthex/rest.hpp`](./include/xynthex/rest.hpp) | `RestClient`, `AuthConfig`, `StatusAnswer`, `RunAnswer`, `InstrumentDefinition`, `BookAnswer`, `OrderAnswer`, `MassCancelAnswer`, `OrderView`, `FillsAnswer`, `SessionAnswer`, `NewOrderBody`, `ReplaceBody`, `PlaceTriggerBody`, `CandleQuery`, `url_encode` | Synchronous HTTP/1.1 + TLS client for `/auth/config` and `/api/v1/*` market data, order entry, trigger, fill, and session endpoints |
 | [`xynthex/ws.hpp`](./include/xynthex/ws.hpp) | `WsClient`, `WsFrame`, `WsServerFrame`, `WsServerFrameKind`, `WsNewOrder`, `WsCancelOrder`, `WsReplaceOrder`, `WsPlaceTrigger` | RFC 6455 framing/handshake and typed Xynthex JSON WebSocket market-data and order-entry client |
-| [`xynthex/fix.hpp`](./include/xynthex/fix.hpp) | `FixClient`, `FixMessage`, `FixMsgKind`, `FixLogonAck`, `FixExecutionReport`, `FixNewOrderSingle`, `FixCancelOrder`, `FixReplaceOrder` | FIX 4.4 frame codec, checksum validation, session state, and typed execution/report decoders |
-| [`xynthex/sbe.hpp`](./include/xynthex/sbe.hpp) | `SbeOeClient`, `SbeMdClient`, `SbeHeader`, `FixpMessage`, `SbeMdMessage`, `SbeOeMessage`, `encode_sofh_frame`, `encode_le4_frame` | SOFH and 4-byte LE framing, FIXP schema `2748` v0, SBE-MD (`1..24`), and SBE-OE (`100..129`) codecs |
+| [`xynthex/fix.hpp`](./include/xynthex/fix.hpp) | `FixClient`, `FixMessage`, `FixMsgKind`, `FixLogonAck`, `FixExecutionReport`, `FixMassCancelReport`, `FixNewOrderSingle`, `FixCancelOrder`, `FixReplaceOrder`, `FixMassCancelRequest` | FIX 4.4 frame codec, checksum validation, session state, and typed execution/report decoders |
+| [`xynthex/sbe.hpp`](./include/xynthex/sbe.hpp) | `SbeOeClient`, `SbeMdClient`, `SbeHeader`, `FixpMessage`, `SbeMdMessage`, `SbeOeMessage`, `SbeMassCancel`, `SbeMassCancelReport`, `encode_sofh_frame`, `encode_le4_frame` | SOFH and 4-byte LE framing, FIXP schema `2748` v0, SBE-MD (`1..24`), and SBE-OE (`100..130`) codecs |
 | [`xynthex/xynthex.hpp`](./include/xynthex/xynthex.hpp) | Umbrella include | Convenience header including all public `xynthex-cpp` headers |
 
 ## Live Public Instance & Endpoints
@@ -79,8 +79,8 @@ A live public Xynthex venue is hosted at **[https://xynthex.quantstratum.com](ht
 | **REST API** | `https://xynthex.quantstratum.com/api/v1/*` | HTTP/1.1 over TLS (`Content-Length` / chunked) | `Authorization: Bearer <api_key>` | HTTP response |
 | **WebSocket** | `wss://xynthex.quantstratum.com/ws` | RFC 6455 WSS, UTF-8 JSON frames | `hello.token = <api_key>` within 5s | 64 KiB client / 4 MiB server default |
 | **FIX 4.4 Order Entry** | `xynthex.quantstratum.com:9878` | FIX 4.4 SOH (`0x01`) over TLS | `SenderCompID=ACC<id>`, `Username(553)`, `Password(554)=<api_key>` | FIX `BodyLength(9)` |
-| **SBE Order Entry (FIXP)** | `xynthex.quantstratum.com:9879` | 6-byte SOFH (`0xEB50`) + FIXP `2748` v0 + SBE `22617` v3 | `Credentials (100)` in `Negotiate` and `Establish` | 4,096 bytes (`kSbeOeMaxFrameBytes`) |
-| **SBE Market Data** | `xynthex.quantstratum.com:9880` | 4-byte LE length prefix + SBE `22617` v3 | `MdLogon (1)` with `<api_key>` within 5s | 65,536 bytes (`kSbeMdMaxFrameBytes`) |
+| **SBE Order Entry (FIXP)** | `xynthex.quantstratum.com:9879` | 6-byte SOFH (`0xEB50`) + FIXP `2748` v0 + SBE `22617` v4 | `Credentials (100)` in `Negotiate` and `Establish` | 4,096 bytes (`kSbeOeMaxFrameBytes`) |
+| **SBE Market Data** | `xynthex.quantstratum.com:9880` | 4-byte LE length prefix + SBE `22617` v4 | `MdLogon (1)` with `<api_key>` within 5s | 65,536 bytes (`kSbeMdMaxFrameBytes`) |
 
 ## Exact Units & Wire Numeric Model
 
@@ -111,14 +111,14 @@ sudo apt-get install -y build-essential cmake ninja-build libssl-dev nlohmann-js
 brew install cmake ninja openssl@3 nlohmann-json
 ```
 
-### Option 1: CMake `FetchContent` (Recommended, pinned to `v0.1.0`)
+### Option 1: CMake `FetchContent` (Recommended, pinned to `v0.2.0`)
 
 ```cmake
 include(FetchContent)
 FetchContent_Declare(
   xynthex_cpp
   GIT_REPOSITORY https://github.com/quantstratum/xynthex-cpp.git
-  GIT_TAG v0.1.0
+  GIT_TAG v0.2.0
   GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(xynthex_cpp)
@@ -130,7 +130,7 @@ target_link_libraries(my_strategy PRIVATE xynthex::xynthex)
 
 ```sh
 git submodule add https://github.com/quantstratum/xynthex-cpp.git third_party/xynthex-cpp
-git -C third_party/xynthex-cpp checkout v0.1.0
+git -C third_party/xynthex-cpp checkout v0.2.0
 ```
 
 Then in your `CMakeLists.txt`:
@@ -290,7 +290,7 @@ xynthex-cpp/
 │   ├── rest.hpp              # Synchronous HTTP/1.1 + TLS REST client
 │   ├── ws.hpp                # RFC 6455 WebSocket + Xynthex JSON client
 │   ├── fix.hpp               # FIX 4.4 codec, session, and typed report decoders
-│   ├── sbe.hpp               # SOFH/4B-LE framing, FIXP 2748 v0, SBE 22617 v3 clients
+│   ├── sbe.hpp               # SOFH/4B-LE framing, FIXP 2748 v0, SBE 22617 v4 clients
 │   └── xynthex.hpp           # Umbrella header
 ├── src/                      # Static library implementation (types, tls, rest, ws, fix, sbe)
 ├── tests/                    # CTest unit test suite (mock streams + all five protocols)

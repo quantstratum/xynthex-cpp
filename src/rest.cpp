@@ -108,6 +108,187 @@ bool json_bool_or_false(const nlohmann::json& obj, std::string_view key) {
   return false;
 }
 
+std::optional<std::string> json_opt_string(const nlohmann::json& obj, std::string_view key) {
+  const auto it = obj.find(std::string(key));
+  if (it != obj.end() && it->is_string()) {
+    return it->get_ref<const std::string&>();
+  }
+  return std::nullopt;
+}
+
+std::optional<bool> json_opt_bool(const nlohmann::json& obj, std::string_view key) {
+  const auto it = obj.find(std::string(key));
+  if (it != obj.end() && it->is_boolean()) {
+    return it->get<bool>();
+  }
+  return std::nullopt;
+}
+
+Result<std::optional<uint64_t>> json_opt_u64(const nlohmann::json& obj, std::string_view key) {
+  const auto it = obj.find(std::string(key));
+  if (it == obj.end() || it->is_null()) {
+    return std::nullopt;
+  }
+  if (it->is_string()) {
+    auto v = parse_u64(it->get_ref<const std::string&>());
+    if (!v) {
+      return std::unexpected(v.error());
+    }
+    return *v;
+  }
+  if (it->is_number_unsigned()) {
+    return it->get<uint64_t>();
+  }
+  return std::unexpected(
+      Error::make(ErrorCode::ParseError, "expected u64 string or integer for " + std::string(key)));
+}
+
+Result<std::optional<uint32_t>> json_opt_u32(const nlohmann::json& obj, std::string_view key) {
+  const auto it = obj.find(std::string(key));
+  if (it == obj.end() || it->is_null()) {
+    return std::nullopt;
+  }
+  if (it->is_number_unsigned()) {
+    const uint64_t v = it->get<uint64_t>();
+    if (v > 0xFFFFFFFFULL) {
+      return std::unexpected(Error::make(ErrorCode::Overflow, "u32 overflow for " + std::string(key)));
+    }
+    return static_cast<uint32_t>(v);
+  }
+  return std::unexpected(
+      Error::make(ErrorCode::ParseError, "expected u32 integer for " + std::string(key)));
+}
+
+std::vector<nlohmann::json> json_array_or_empty(const nlohmann::json& obj, std::string_view key) {
+  std::vector<nlohmann::json> out;
+  const auto it = obj.find(std::string(key));
+  if (it != obj.end() && it->is_array()) {
+    out.reserve(it->size());
+    for (const auto& elem : *it) {
+      out.push_back(elem);
+    }
+  }
+  return out;
+}
+
+Result<OpenOrder> parse_open_order(const nlohmann::json& j) {
+  if (!j.is_object()) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "open order must be a json object"));
+  }
+  auto order_id = json_u64_field(j, "orderId");
+  auto cl_ord_id = json_u64_field(j, "clOrdId");
+  auto session = json_u32_field(j, "session");
+  auto instrument = json_u32_field(j, "instrument");
+  auto side = side_from_ws(json_string_or_empty(j, "side"));
+  auto price = Uint128::from_string(json_string_or_empty(j, "price"));
+  auto leaves = json_u64_field(j, "leaves");
+  auto cum_qty = json_u64_field(j, "cumQty");
+  if (!order_id || !cl_ord_id || !session || !instrument || !side || !price || !leaves || !cum_qty) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "malformed fields in OpenOrder"));
+  }
+  OpenOrder out;
+  out.order_id = *order_id;
+  out.cl_ord_id = *cl_ord_id;
+  out.session = *session;
+  out.instrument = *instrument;
+  out.side = *side;
+  out.price = *price;
+  out.leaves = *leaves;
+  out.cum_qty = *cum_qty;
+  out.status = json_string_or_empty(j, "status");
+  out.raw = j;
+  return out;
+}
+
+Result<OrderView> parse_order_view(nlohmann::json&& j) {
+  if (!j.is_object()) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "order view must be a json object"));
+  }
+  OrderView view;
+  const auto it = j.find("order");
+  if (it != j.end() && !it->is_null()) {
+    auto ord = parse_open_order(*it);
+    if (!ord) {
+      return std::unexpected(ord.error());
+    }
+    view.order = std::move(*ord);
+  }
+  view.reports = json_array_or_empty(j, "reports");
+  view.raw = std::move(j);
+  return view;
+}
+
+Result<OrderAnswer> parse_order_answer(nlohmann::json&& j) {
+  if (!j.is_object()) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "order answer must be a json object"));
+  }
+  auto order_id = json_opt_u64(j, "orderId");
+  auto cl_ord_id = json_opt_u64(j, "clOrdId");
+  auto trigger_id = json_opt_u64(j, "triggerId");
+  auto cum_qty = json_opt_u64(j, "cumQty");
+  auto leaves = json_opt_u64(j, "leaves");
+  if (!order_id || !cl_ord_id || !trigger_id || !cum_qty || !leaves) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "malformed numeric field in OrderAnswer"));
+  }
+  OrderAnswer ans;
+  ans.outcome = json_string_or_empty(j, "outcome");
+  ans.reason = json_opt_string(j, "reason");
+  ans.order_id = *order_id;
+  ans.cl_ord_id = *cl_ord_id;
+  ans.trigger_id = *trigger_id;
+  ans.status = json_opt_string(j, "status");
+  ans.cum_qty = *cum_qty;
+  ans.leaves = *leaves;
+  ans.reports = json_array_or_empty(j, "reports");
+  ans.raw = std::move(j);
+  return ans;
+}
+
+Result<MassCancelAnswer> parse_mass_cancel_answer(nlohmann::json&& j) {
+  if (!j.is_object()) {
+    return std::unexpected(
+        Error::make(ErrorCode::ParseError, "mass cancel answer must be a json object"));
+  }
+  auto orders = json_opt_u32(j, "orders");
+  auto triggers_cancelled = json_opt_u32(j, "triggersCancelled");
+  if (!orders || !triggers_cancelled) {
+    return std::unexpected(
+        Error::make(ErrorCode::ParseError, "malformed numeric field in MassCancelAnswer"));
+  }
+  MassCancelAnswer ans;
+  ans.outcome = json_string_or_empty(j, "outcome");
+  ans.reason = json_opt_string(j, "reason");
+  ans.orders = *orders;
+  ans.triggers_cancelled = *triggers_cancelled;
+  ans.reports = json_array_or_empty(j, "reports");
+  ans.raw = std::move(j);
+  return ans;
+}
+
+Result<SessionAnswer> parse_session_answer(nlohmann::json&& j) {
+  if (!j.is_object()) {
+    return std::unexpected(
+        Error::make(ErrorCode::ParseError, "session answer must be a json object"));
+  }
+  auto sess = json_opt_u32(j, "session");
+  if (!sess) {
+    return std::unexpected(sess.error());
+  }
+  SessionAnswer ans;
+  ans.session = *sess;
+  ans.cod = json_opt_string(j, "cod");
+  ans.closed = json_opt_bool(j, "closed");
+  ans.raw = std::move(j);
+  return ans;
+}
+
+nlohmann::json serialize_replace_body(const ReplaceBody& body) {
+  return nlohmann::json{
+      {"price", body.price.to_string()},
+      {"qty", std::to_string(body.qty)},
+  };
+}
+
 Result<InstrumentDefinition> parse_instrument_definition(const nlohmann::json& j) {
   if (!j.is_object()) {
     return std::unexpected(Error::make(ErrorCode::ParseError, "instrument definition must be an object"));
@@ -379,8 +560,9 @@ RestClient RestClient::with_stream_factory(std::string host, uint16_t port,
   return RestClient(std::move(host), port, std::move(bearer_token), std::move(factory));
 }
 
-Result<HttpResponse> RestClient::perform_get(std::string_view path_and_query,
-                                             bool require_auth) const {
+Result<HttpResponse> RestClient::perform_request(std::string_view method,
+                                                 std::string_view path_and_query, bool require_auth,
+                                                 std::optional<std::string_view> json_body) const {
   if (require_auth && bearer_token_.empty()) {
     return std::unexpected(
         Error::make(ErrorCode::InvalidArgument, "bearer token is required for authenticated route"));
@@ -391,8 +573,10 @@ Result<HttpResponse> RestClient::perform_get(std::string_view path_and_query,
   }
 
   std::string req;
-  req.reserve(256U + path_and_query.size() + bearer_token_.size());
-  req.append("GET ");
+  req.reserve(256U + method.size() + path_and_query.size() + bearer_token_.size() +
+              (json_body ? json_body->size() : 0U));
+  req.append(method);
+  req.push_back(' ');
   req.append(path_and_query);
   req.append(" HTTP/1.1\r\nHost: ");
   req.append(host_);
@@ -400,13 +584,21 @@ Result<HttpResponse> RestClient::perform_get(std::string_view path_and_query,
     req.push_back(':');
     req.append(std::to_string(port_));
   }
-  req.append("\r\nAccept: application/json\r\nUser-Agent: xynthex-cpp/0.1.0\r\nConnection: close\r\n");
+  req.append("\r\nAccept: application/json\r\nUser-Agent: xynthex-cpp/0.2.0\r\nConnection: close\r\n");
   if (require_auth) {
     req.append("Authorization: Bearer ");
     req.append(bearer_token_);
     req.append("\r\n");
   }
+  if (json_body.has_value()) {
+    req.append("Content-Type: application/json\r\nContent-Length: ");
+    req.append(std::to_string(json_body->size()));
+    req.append("\r\n");
+  }
   req.append("\r\n");
+  if (json_body.has_value()) {
+    req.append(*json_body);
+  }
 
   const auto bytes = std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(req.data()), req.size());
   auto wr = (*stream)->write_all(bytes);
@@ -416,9 +608,16 @@ Result<HttpResponse> RestClient::perform_get(std::string_view path_and_query,
   return read_http_response(**stream);
 }
 
-Result<nlohmann::json> RestClient::get_json(std::string_view path_and_query,
-                                            bool require_auth) const {
-  auto resp = perform_get(path_and_query, require_auth);
+Result<nlohmann::json> RestClient::request_json(
+    std::string_view method, std::string_view path_and_query, bool require_auth,
+    const std::optional<nlohmann::json>& body) const {
+  std::optional<std::string> dumped;
+  std::optional<std::string_view> body_sv;
+  if (body.has_value()) {
+    dumped = body->dump();
+    body_sv = *dumped;
+  }
+  auto resp = perform_request(method, path_and_query, require_auth, body_sv);
   if (!resp) {
     return std::unexpected(resp.error());
   }
@@ -441,6 +640,11 @@ Result<nlohmann::json> RestClient::get_json(std::string_view path_and_query,
     return std::unexpected(
         Error::make(ErrorCode::ParseError, std::string("json parse error: ") + ex.what()));
   }
+}
+
+Result<nlohmann::json> RestClient::get_json(std::string_view path_and_query,
+                                            bool require_auth) const {
+  return request_json("GET", path_and_query, require_auth, std::nullopt);
 }
 
 Result<AuthConfig> RestClient::auth_config() const {
@@ -691,5 +895,225 @@ Result<nlohmann::json> RestClient::index(const CandleQuery& query) const {
 Result<nlohmann::json> RestClient::triggers() const { return get_json("/api/v1/triggers", true); }
 
 Result<nlohmann::json> RestClient::equity() const { return get_json("/api/v1/equity", true); }
+
+Result<OrdersAnswer> RestClient::orders() const {
+  auto j = get_json("/api/v1/orders", true);
+  if (!j) {
+    return std::unexpected(j.error());
+  }
+  if (!j->is_object()) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "orders must be a json object"));
+  }
+  OrdersAnswer ans;
+  if (j->contains("orders") && (*j)["orders"].is_array()) {
+    for (const auto& elem : (*j)["orders"]) {
+      auto ord = parse_open_order(elem);
+      if (!ord) {
+        return std::unexpected(ord.error());
+      }
+      ans.orders.push_back(std::move(*ord));
+    }
+  }
+  ans.raw = std::move(*j);
+  return ans;
+}
+
+Result<OrderAnswer> RestClient::place_order(const NewOrderBody& body) const {
+  nlohmann::json payload = {
+      {"clOrdId", std::to_string(body.cl_ord_id)},
+      {"instrument", body.instrument},
+      {"side", side_to_ws(body.side)},
+      {"qty", std::to_string(body.qty)},
+      {"ordType", ord_type_to_ws(body.ord_type)},
+  };
+  if (body.price.has_value()) {
+    payload["price"] = body.price->to_string();
+  }
+  if (body.tif.has_value() && *body.tif != TimeInForce::None) {
+    payload["tif"] = tif_to_ws(*body.tif);
+  }
+  if (body.post_only) {
+    payload["postOnly"] = true;
+  }
+  if (body.reduce_only) {
+    payload["reduceOnly"] = true;
+  }
+  auto j = request_json("POST", "/api/v1/orders", true, payload);
+  if (!j) {
+    return std::unexpected(j.error());
+  }
+  return parse_order_answer(std::move(*j));
+}
+
+Result<MassCancelAnswer> RestClient::mass_cancel_orders(std::optional<uint32_t> instrument,
+                                                        std::optional<Side> side,
+                                                        std::optional<bool> triggers) const {
+  std::string path = "/api/v1/orders";
+  auto append_param = [&](std::string_view k, std::string_view v) {
+    path.push_back(path.find('?') == std::string::npos ? '?' : '&');
+    path.append(k);
+    path.push_back('=');
+    path.append(v);
+  };
+  if (instrument.has_value()) {
+    append_param("instrument", std::to_string(*instrument));
+  }
+  if (side.has_value()) {
+    append_param("side", side_to_ws(*side));
+  }
+  if (triggers.has_value()) {
+    append_param("triggers", *triggers ? "true" : "false");
+  }
+  auto j = request_json("DELETE", path, true, std::nullopt);
+  if (!j) {
+    return std::unexpected(j.error());
+  }
+  return parse_mass_cancel_answer(std::move(*j));
+}
+
+Result<OrderView> RestClient::order_by_id(uint64_t order_id) const {
+  auto j = get_json("/api/v1/orders/" + std::to_string(order_id), true);
+  if (!j) {
+    return std::unexpected(j.error());
+  }
+  return parse_order_view(std::move(*j));
+}
+
+Result<OrderAnswer> RestClient::replace_order_by_id(uint64_t order_id,
+                                                    const ReplaceBody& body) const {
+  auto j = request_json("PUT", "/api/v1/orders/" + std::to_string(order_id), true,
+                        serialize_replace_body(body));
+  if (!j) {
+    return std::unexpected(j.error());
+  }
+  return parse_order_answer(std::move(*j));
+}
+
+Result<OrderAnswer> RestClient::cancel_order_by_id(uint64_t order_id) const {
+  auto j = request_json("DELETE", "/api/v1/orders/" + std::to_string(order_id), true, std::nullopt);
+  if (!j) {
+    return std::unexpected(j.error());
+  }
+  return parse_order_answer(std::move(*j));
+}
+
+Result<OrderView> RestClient::order_by_client_id(uint64_t cl_ord_id) const {
+  auto j = get_json("/api/v1/client-orders/" + std::to_string(cl_ord_id), true);
+  if (!j) {
+    return std::unexpected(j.error());
+  }
+  return parse_order_view(std::move(*j));
+}
+
+Result<OrderAnswer> RestClient::replace_order_by_client_id(uint64_t cl_ord_id,
+                                                           const ReplaceBody& body) const {
+  auto j = request_json("PUT", "/api/v1/client-orders/" + std::to_string(cl_ord_id), true,
+                        serialize_replace_body(body));
+  if (!j) {
+    return std::unexpected(j.error());
+  }
+  return parse_order_answer(std::move(*j));
+}
+
+Result<OrderAnswer> RestClient::cancel_order_by_client_id(uint64_t cl_ord_id) const {
+  auto j = request_json("DELETE", "/api/v1/client-orders/" + std::to_string(cl_ord_id), true,
+                        std::nullopt);
+  if (!j) {
+    return std::unexpected(j.error());
+  }
+  return parse_order_answer(std::move(*j));
+}
+
+Result<OrderAnswer> RestClient::place_trigger(const PlaceTriggerBody& body) const {
+  nlohmann::json payload = {
+      {"clOrdId", std::to_string(body.cl_ord_id)},
+      {"instrument", body.instrument},
+      {"side", side_to_ws(body.side)},
+      {"qty", std::to_string(body.qty)},
+      {"source", trigger_source_to_ws(body.source)},
+      {"op", trigger_op_to_ws(body.op)},
+      {"level", body.level.to_string()},
+      {"ordType", ord_type_to_ws(body.ord_type)},
+  };
+  if (body.price.has_value()) {
+    payload["price"] = body.price->to_string();
+  }
+  if (body.tif.has_value() && *body.tif != TimeInForce::None) {
+    payload["tif"] = tif_to_ws(*body.tif);
+  }
+  if (body.reduce_only) {
+    payload["reduceOnly"] = true;
+  }
+  if (body.oco.has_value()) {
+    payload["oco"] = std::to_string(*body.oco);
+  }
+  auto j = request_json("POST", "/api/v1/triggers", true, payload);
+  if (!j) {
+    return std::unexpected(j.error());
+  }
+  return parse_order_answer(std::move(*j));
+}
+
+Result<OrderAnswer> RestClient::cancel_trigger(uint64_t cl_ord_id) const {
+  auto j = request_json("DELETE", "/api/v1/triggers/" + std::to_string(cl_ord_id), true,
+                        std::nullopt);
+  if (!j) {
+    return std::unexpected(j.error());
+  }
+  return parse_order_answer(std::move(*j));
+}
+
+Result<FillsAnswer> RestClient::fills(std::optional<uint64_t> from,
+                                      std::optional<uint32_t> limit) const {
+  std::string path = "/api/v1/fills";
+  auto append_param = [&](std::string_view k, const std::string& v) {
+    path.push_back(path.find('?') == std::string::npos ? '?' : '&');
+    path.append(k);
+    path.push_back('=');
+    path.append(v);
+  };
+  if (from.has_value()) {
+    append_param("from", std::to_string(*from));
+  }
+  if (limit.has_value()) {
+    append_param("limit", std::to_string(*limit));
+  }
+  auto j = get_json(path, true);
+  if (!j) {
+    return std::unexpected(j.error());
+  }
+  if (!j->is_object()) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "fills must be a json object"));
+  }
+  auto through = json_u64_field(*j, "through");
+  auto latest = json_u64_field(*j, "latest");
+  auto oldest = json_opt_u64(*j, "oldest");
+  if (!through || !latest || !oldest) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "malformed numeric fields in fills"));
+  }
+  FillsAnswer ans;
+  ans.fills = json_array_or_empty(*j, "fills");
+  ans.through = *through;
+  ans.latest = *latest;
+  ans.oldest = *oldest;
+  ans.raw = std::move(*j);
+  return ans;
+}
+
+Result<SessionAnswer> RestClient::session() const {
+  auto j = get_json("/api/v1/session", true);
+  if (!j) {
+    return std::unexpected(j.error());
+  }
+  return parse_session_answer(std::move(*j));
+}
+
+Result<SessionAnswer> RestClient::close_session() const {
+  auto j = request_json("DELETE", "/api/v1/session", true, std::nullopt);
+  if (!j) {
+    return std::unexpected(j.error());
+  }
+  return parse_session_answer(std::move(*j));
+}
 
 }  // namespace xynthex

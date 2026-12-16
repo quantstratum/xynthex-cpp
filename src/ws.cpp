@@ -201,6 +201,8 @@ WsServerFrameKind ws_server_frame_kind(std::string_view type_name) noexcept {
   if (type_name == "position") return WsServerFrameKind::Position;
   if (type_name == "settled") return WsServerFrameKind::Settled;
   if (type_name == "collateral") return WsServerFrameKind::Collateral;
+  if (type_name == "massCancelReport") return WsServerFrameKind::MassCancelReport;
+  if (type_name == "massCancelRejected") return WsServerFrameKind::MassCancelRejected;
   return WsServerFrameKind::Unknown;
 }
 
@@ -440,7 +442,7 @@ Result<void> WsClient::close_session() {
 }
 
 Result<void> WsClient::new_order(const WsNewOrder& req) {
-  const nlohmann::json msg = {
+  nlohmann::json msg = {
       {"type", "newOrder"},
       {"reqId", std::to_string(req.req_id)},
       {"clOrdId", std::to_string(req.cl_ord_id)},
@@ -451,6 +453,12 @@ Result<void> WsClient::new_order(const WsNewOrder& req) {
       {"price", req.price.to_string()},
       {"tif", tif_to_ws(req.tif)},
   };
+  if (req.post_only) {
+    msg["postOnly"] = true;
+  }
+  if (req.reduce_only) {
+    msg["reduceOnly"] = true;
+  }
   return send_json(msg);
 }
 
@@ -513,6 +521,24 @@ Result<void> WsClient::cancel_trigger(uint64_t req_id, uint64_t cl_ord_id) {
       {"reqId", std::to_string(req_id)},
       {"clOrdId", std::to_string(cl_ord_id)},
   };
+  return send_json(msg);
+}
+
+Result<void> WsClient::mass_cancel(uint64_t req_id, std::optional<uint32_t> instrument,
+                                   std::optional<Side> side, bool triggers) {
+  nlohmann::json msg = {
+      {"type", "massCancel"},
+      {"reqId", std::to_string(req_id)},
+  };
+  if (instrument.has_value()) {
+    msg["instrument"] = *instrument;
+  }
+  if (side.has_value()) {
+    msg["side"] = side_to_ws(*side);
+  }
+  if (triggers) {
+    msg["triggers"] = true;
+  }
   return send_json(msg);
 }
 

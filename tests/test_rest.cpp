@@ -161,5 +161,165 @@ int main() {
           book->asks[0].qty == 120ULL);
   }
 
+  // 6. v1.1.4 REST Order Entry, Triggers, Fills & Session (GET/POST/PUT/DELETE + HTTP 200/202)
+  {
+    std::string last_req;
+    std::string next_status = "200 OK";
+    std::string next_body = "{}";
+
+    auto make_client = [&]() {
+      return RestClient::with_stream_factory(
+          "xynthex.quantstratum.com", 443, "tok_v114",
+          [&]() -> Result<std::unique_ptr<ByteStream>> {
+            class SpyStream final : public ByteStream {
+             public:
+              SpyStream(std::string& sink, const std::string& status, const std::string& body)
+                  : sink_(sink) {
+                sink_.clear();
+                inner_.push_rx_str("HTTP/1.1 " + status + "\r\nContent-Length: " +
+                                   std::to_string(body.size()) + "\r\n\r\n" + body);
+              }
+              Result<void> read_exact(std::span<uint8_t> b) override { return inner_.read_exact(b); }
+              Result<size_t> read_some(std::span<uint8_t> b) override { return inner_.read_some(b); }
+              Result<void> write_all(std::span<const uint8_t> b) override {
+                sink_.append(reinterpret_cast<const char*>(b.data()), b.size());
+                return {};
+              }
+              void close() noexcept override {}
+
+             private:
+              std::string& sink_;
+              MockStream inner_;
+            };
+            return std::make_unique<SpyStream>(last_req, next_status, next_body);
+          });
+    };
+
+    auto client = make_client();
+
+    // GET /api/v1/orders
+    next_status = "200 OK";
+    next_body =
+        R"({"orders":[{"orderId":"101","clOrdId":"1001","session":7,"instrument":1,"side":"buy","price":"10000","leaves":"5","cumQty":"0","status":"new"}]})";
+    auto ords = client.orders();
+    CHECK(ords.has_value() && ords->orders.size() == 1U);
+    CHECK(last_req.find("GET /api/v1/orders HTTP/1.1\r\n") == 0U);
+    CHECK(ords->orders[0].order_id == 101ULL && ords->orders[0].side == Side::Buy &&
+          ords->orders[0].price == Uint128::from_u64(10000ULL));
+
+    // POST /api/v1/orders (HTTP 202 Accepted)
+    next_status = "202 Accepted";
+    next_body = R"({"outcome":"pending","clOrdId":"1002","reports":[]})";
+    auto placed = client.place_order({
+        .cl_ord_id = 1002ULL,
+        .instrument = 1U,
+        .side = Side::Sell,
+        .qty = 3ULL,
+        .ord_type = OrdType::Limit,
+        .price = Uint128::from_u64(10050ULL),
+        .tif = TimeInForce::Gtc,
+        .post_only = true,
+        .reduce_only = true,
+    });
+    CHECK(placed.has_value() && placed->outcome == "pending" && placed->cl_ord_id == 1002ULL);
+    CHECK(last_req.find("POST /api/v1/orders HTTP/1.1\r\n") == 0U);
+    CHECK(last_req.find("Content-Type: application/json\r\n") != std::string::npos);
+    CHECK(last_req.find("Content-Length: ") != std::string::npos);
+    {
+      const auto body_pos = last_req.find("\r\n\r\n");
+      CHECK(body_pos != std::string::npos);
+      const auto j = nlohmann::json::parse(last_req.substr(body_pos + 4U));
+      CHECK(j["clOrdId"] == "1002" && j["instrument"] == 1 && j["side"] == "sell" &&
+            j["qty"] == "3" && j["ordType"] == "limit" && j["price"] == "10050" &&
+            j["tif"] == "gtc" && j["postOnly"] == true && j["reduceOnly"] == true);
+    }
+
+    // DELETE /api/v1/orders?instrument=1&side=buy&triggers=true
+    next_status = "200 OK";
+    next_body = R"({"outcome":"accepted","orders":4,"triggersCancelled":2,"reports":[]})";
+    auto mc = client.mass_cancel_orders(1U, Side::Buy, true);
+    CHECK(mc.has_value() && mc->outcome == "accepted" && mc->orders == 4U &&
+          mc->triggers_cancelled == 2U);
+    CHECK(last_req.find("DELETE /api/v1/orders?instrument=1&side=buy&triggers=true HTTP/1.1\r\n") ==
+          0U);
+
+    // GET /api/v1/orders/{orderId}
+    next_body = R"({"order":null,"reports":[{"type":"orderDone"}]})";
+    auto ov = client.order_by_id(101ULL);
+    CHECK(ov.has_value() && !ov->order.has_value() && ov->reports.size() == 1U);
+    CHECK(last_req.find("GET /api/v1/orders/101 HTTP/1.1\r\n") == 0U);
+
+    // PUT /api/v1/orders/{orderId}
+    next_body = R"({"outcome":"accepted","orderId":"101","status":"new","leaves":"8","reports":[]})";
+    auto rep = client.replace_order_by_id(101ULL, {Uint128::from_u64(10020ULL), 8ULL});
+    CHECK(rep.has_value() && rep->order_id == 101ULL && rep->leaves == 8ULL);
+    CHECK(last_req.find("PUT /api/v1/orders/101 HTTP/1.1\r\n") == 0U);
+
+    // DELETE /api/v1/orders/{orderId}
+    next_body = R"({"outcome":"accepted","orderId":"101","status":"cancelled","reports":[]})";
+    auto cxl = client.cancel_order_by_id(101ULL);
+    CHECK(cxl.has_value() && cxl->status == "cancelled");
+    CHECK(last_req.find("DELETE /api/v1/orders/101 HTTP/1.1\r\n") == 0U);
+
+    // GET / PUT / DELETE /api/v1/client-orders/{clOrdId}
+    next_body = R"({"order":null,"reports":[]})";
+    CHECK(client.order_by_client_id(1001ULL).has_value());
+    CHECK(last_req.find("GET /api/v1/client-orders/1001 HTTP/1.1\r\n") == 0U);
+
+    next_body = R"({"outcome":"accepted","clOrdId":"1001","reports":[]})";
+    CHECK(client.replace_order_by_client_id(1001ULL, {Uint128::from_u64(10030ULL), 9ULL})
+              .has_value());
+    CHECK(last_req.find("PUT /api/v1/client-orders/1001 HTTP/1.1\r\n") == 0U);
+
+    CHECK(client.cancel_order_by_client_id(1001ULL).has_value());
+    CHECK(last_req.find("DELETE /api/v1/client-orders/1001 HTTP/1.1\r\n") == 0U);
+
+    // POST /api/v1/triggers and DELETE /api/v1/triggers/{clOrdId}
+    next_body = R"({"outcome":"accepted","triggerId":"7001","clOrdId":"2001","reports":[]})";
+    auto trg = client.place_trigger({
+        .cl_ord_id = 2001ULL,
+        .instrument = 1U,
+        .side = Side::Sell,
+        .qty = 2ULL,
+        .source = TriggerSource::Mark,
+        .op = TriggerOp::AtOrBelow,
+        .level = Uint128::from_u64(9500ULL),
+        .ord_type = OrdType::Limit,
+        .price = Uint128::from_u64(9490ULL),
+        .tif = TimeInForce::Gtc,
+        .reduce_only = true,
+        .oco = 555ULL,
+    });
+    CHECK(trg.has_value() && trg->trigger_id == 7001ULL);
+    CHECK(last_req.find("POST /api/v1/triggers HTTP/1.1\r\n") == 0U);
+    {
+      const auto body_pos = last_req.find("\r\n\r\n");
+      const auto j = nlohmann::json::parse(last_req.substr(body_pos + 4U));
+      CHECK(j["source"] == "mark" && j["op"] == "atOrBelow" && j["level"] == "9500" &&
+            j["reduceOnly"] == true && j["oco"] == "555");
+    }
+
+    CHECK(client.cancel_trigger(2001ULL).has_value());
+    CHECK(last_req.find("DELETE /api/v1/triggers/2001 HTTP/1.1\r\n") == 0U);
+
+    // GET /api/v1/fills
+    next_body = R"({"fills":[{"tradeId":"1"}],"through":"10","latest":"12","oldest":"1"})";
+    auto fl = client.fills(5ULL, 25U);
+    CHECK(fl.has_value() && fl->fills.size() == 1U && fl->through == 10ULL && fl->latest == 12ULL &&
+          fl->oldest == 1ULL);
+    CHECK(last_req.find("GET /api/v1/fills?from=5&limit=25 HTTP/1.1\r\n") == 0U);
+
+    // GET /api/v1/session and DELETE /api/v1/session
+    next_body = R"({"session":7,"cod":"on"})";
+    auto sess = client.session();
+    CHECK(sess.has_value() && sess->session == 7U && sess->cod == "on");
+    CHECK(last_req.find("GET /api/v1/session HTTP/1.1\r\n") == 0U);
+
+    next_body = R"({"session":7,"cod":"on","closed":true})";
+    auto closed = client.close_session();
+    CHECK(closed.has_value() && closed->closed == true);
+    CHECK(last_req.find("DELETE /api/v1/session HTTP/1.1\r\n") == 0U);
+  }
+
   return 0;
 }

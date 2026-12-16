@@ -248,18 +248,19 @@ Result<Dec128> Dec128::from_string(std::string_view text) {
 }
 
 std::string_view reason_code_name(ReasonCode code) noexcept {
-  static constexpr std::array<std::string_view, 32> kNames = {
-      "UnknownInstrument",     "NotActive",          "DuplicateClOrdId",
-      "QuantityOutOfRange",    "ZeroPrice",          "ZeroQuantity",
-      "RateLimited",           "InsufficientCollateral", "AdmissionOther",
-      "NoOppositePrice",       "CollarOverflow",     "OrderIdExhausted",
-      "BookRefused",           "PriceBand",          "LeafRefused",
-      "UnknownOrder",          "NotOwner",           "SessionNotOpen",
-      "SessionAccountMismatch","IngressFull",        "SessionLimit",
-      "InvalidClOrdId",        "InvalidPrice",       "InvalidQuantity",
-      "UnknownOrderRef",       "Unsupported",        "RunEnded",
-      "NotLoggedOn",           "NotAuthorized",      "UnknownAccount",
-      "NotExternal",           "ReduceOnly",
+  static constexpr std::array<std::string_view, 34> kNames = {
+      "UnknownInstrument",      "NotActive",          "DuplicateClOrdId",
+      "QuantityOutOfRange",     "ZeroPrice",          "ZeroQuantity",
+      "RateLimited",            "InsufficientCollateral", "AdmissionOther",
+      "NoOppositePrice",        "CollarOverflow",     "OrderIdExhausted",
+      "BookRefused",            "PriceBand",          "LeafRefused",
+      "UnknownOrder",           "NotOwner",           "SessionNotOpen",
+      "SessionAccountMismatch", "IngressFull",        "SessionLimit",
+      "InvalidClOrdId",         "InvalidPrice",       "InvalidQuantity",
+      "UnknownOrderRef",        "Unsupported",        "RunEnded",
+      "NotLoggedOn",            "NotAuthorized",      "UnknownAccount",
+      "NotExternal",            "ReduceOnly",         "PostOnlyWouldCross",
+      "ReduceOnlyWouldIncrease",
   };
   const auto idx = static_cast<size_t>(code);
   if (idx < kNames.size()) {
@@ -269,10 +270,43 @@ std::string_view reason_code_name(ReasonCode code) noexcept {
 }
 
 std::optional<ReasonCode> reason_code_from_u16(uint16_t raw) noexcept {
-  if (raw <= 31U) {
+  if (raw <= 33U) {
     return static_cast<ReasonCode>(raw);
   }
   return std::nullopt;
+}
+
+std::string_view cancel_reason_name(CancelReason reason) noexcept {
+  static constexpr std::array<std::string_view, 11> kNames = {
+      "Requested",           "IocRemainder",  "EngineAbort",  "ResidualRefused",
+      "SelfTradePrevention", "MassCancel",    "Liquidation",  "AutoDeleverage",
+      "ReplaceRejected",     "SessionClose",  "ReduceOnly",
+  };
+  const auto idx = static_cast<size_t>(reason);
+  if (idx < kNames.size()) {
+    return kNames[idx];
+  }
+  return "Unknown";
+}
+
+std::optional<CancelReason> cancel_reason_from_u8(uint8_t raw) noexcept {
+  if (raw <= 10U) {
+    return static_cast<CancelReason>(raw);
+  }
+  return std::nullopt;
+}
+
+std::string_view cancel_reason_to_ws(CancelReason reason) noexcept {
+  static constexpr std::array<std::string_view, 11> kWsNames = {
+      "requested",           "iocRemainder",  "engineAbort",  "residualRefused",
+      "selfTradePrevention", "massCancel",    "liquidation",  "autoDeleverage",
+      "replaceRejected",     "sessionClose",  "reduceOnly",
+  };
+  const auto idx = static_cast<size_t>(reason);
+  if (idx < kWsNames.size()) {
+    return kWsNames[idx];
+  }
+  return "requested";
 }
 
 std::string_view side_to_ws(Side side) noexcept {

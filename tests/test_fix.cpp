@@ -175,5 +175,117 @@ int main() {
     CHECK(msg->get_all(55U).size() == 900U);
   }
 
+  // 5. v1.1.4: ExecInst ("6 E"), OcoGroup (20021), OrderMassCancelRequest (q) & Report (r)
+  {
+    auto mock = std::make_unique<MockStream>();
+    auto* raw_mock = mock.get();
+
+    const std::array<FixField, 11> mcr_fields = {
+        FixField{11U, "5001"},
+        FixField{37U, "NONE"},
+        FixField{530U, "1"},
+        FixField{531U, "1"},
+        FixField{533U, "4"},
+        FixField{55U, "XYZ/USDC"},
+        FixField{48U, "1"},
+        FixField{22U, "8"},
+        FixField{54U, "1"},
+        FixField{20002U, "88"},
+        FixField{20006U, "3"},
+    };
+    raw_mock->push_rx_str(
+        encode_fix_message("r", 3ULL, "XYNTHEX", "ACC77", "20261215-08:00:00.000", mcr_fields));
+
+    auto client = FixClient::from_stream(std::move(mock), 77U);
+
+    CHECK(client
+              .new_order_single({
+                  .cl_ord_id = 4001ULL,
+                  .symbol = "XYZ/USDC",
+                  .security_id = 1U,
+                  .side = Side::Buy,
+                  .order_qty = 5ULL,
+                  .ord_type = '2',
+                  .price = "100.00",
+                  .time_in_force = '1',
+                  .exec_inst = "6 E",
+              })
+              .has_value());
+
+    CHECK(client
+              .new_order_single({
+                  .cl_ord_id = 4002ULL,
+                  .symbol = "XYZ/USDC",
+                  .security_id = 1U,
+                  .side = Side::Sell,
+                  .order_qty = 5ULL,
+                  .ord_type = '4',
+                  .price = "95.00",
+                  .stop_px = "95.50",
+                  .time_in_force = '1',
+                  .exec_inst = "E",
+                  .trigger_source = 2U,
+                  .oco_group = 777ULL,
+              })
+              .has_value());
+
+    CHECK(client
+              .mass_cancel_request({
+                  .cl_ord_id = 5001ULL,
+                  .request_type = '1',
+                  .symbol = "XYZ/USDC",
+                  .security_id = 1U,
+                  .side = Side::Buy,
+              })
+              .has_value());
+
+    CHECK(client
+              .mass_cancel_request({
+                  .cl_ord_id = 5002ULL,
+                  .request_type = '7',
+              })
+              .has_value());
+
+    // Invalid: request_type '1' without symbol or security_id
+    auto bad_mc = client.mass_cancel_request({
+        .cl_ord_id = 5003ULL,
+        .request_type = '1',
+    });
+    CHECK(!bad_mc.has_value() && bad_mc.error().code == ErrorCode::InvalidArgument);
+
+    auto rx = client.read_message();
+    CHECK(rx.has_value() && rx->kind == FixMsgKind::OrderMassCancelReport);
+    auto rpt = parse_mass_cancel_report(*rx);
+    CHECK(rpt.has_value());
+    CHECK(rpt->cl_ord_id == "5001");
+    CHECK(rpt->order_id == "NONE");
+    CHECK(rpt->request_type == "1" && rpt->response == "1");
+    CHECK(rpt->total_affected_orders == "4");
+    CHECK(rpt->symbol == "XYZ/USDC" && rpt->security_id == "1" && rpt->side == "1");
+    CHECK(rpt->account_seq == "88" && rpt->owner_session == "3");
+
+    // Verify outbound frames
+    auto tx_verifier = std::make_unique<MockStream>();
+    tx_verifier->push_rx(raw_mock->tx_bytes());
+    auto reader = FixClient::from_stream(std::move(tx_verifier), 77U);
+
+    auto m1 = reader.read_message();
+    CHECK(m1.has_value() && m1->msg_type == "D" && m1->get(18U) == "6 E" &&
+          !m1->get(20021U).has_value());
+
+    auto m2 = reader.read_message();
+    CHECK(m2.has_value() && m2->msg_type == "D" && m2->get(18U) == "E" &&
+          m2->get(20021U) == "777");
+
+    auto m3 = reader.read_message();
+    CHECK(m3.has_value() && m3->msg_type == "q" && m3->get(11U) == "5001" &&
+          m3->get(530U) == "1" && m3->get(55U) == "XYZ/USDC" && m3->get(48U) == "1" &&
+          m3->get(22U) == "8" && m3->get(54U) == "1");
+
+    auto m4 = reader.read_message();
+    CHECK(m4.has_value() && m4->msg_type == "q" && m4->get(11U) == "5002" &&
+          m4->get(530U) == "7" && !m4->get(55U).has_value() && !m4->get(54U).has_value());
+  }
+
   return 0;
 }

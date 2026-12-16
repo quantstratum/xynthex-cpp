@@ -58,16 +58,46 @@ int main() {
     CHECK(!bad.has_value());
   }
 
-  // Unified ReasonCodes 0..31
+  // Unified ReasonCodes 0..33
   {
-    for (uint16_t i = 0; i <= 31U; ++i) {
+    for (uint16_t i = 0; i <= 33U; ++i) {
       const auto rc = reason_code_from_u16(i);
       CHECK(rc.has_value());
       CHECK(reason_code_name(*rc) != "Unknown");
+      CHECK(to_string(*rc) == reason_code_name(*rc));
     }
-    CHECK(!reason_code_from_u16(32U).has_value());
+    CHECK(!reason_code_from_u16(34U).has_value());
     CHECK(reason_code_name(ReasonCode::UnknownInstrument) == "UnknownInstrument");
     CHECK(reason_code_name(ReasonCode::ReduceOnly) == "ReduceOnly");
+    CHECK(reason_code_name(ReasonCode::PostOnlyWouldCross) == "PostOnlyWouldCross");
+    CHECK(reason_code_name(ReasonCode::ReduceOnlyWouldIncrease) == "ReduceOnlyWouldIncrease");
+    CHECK(static_cast<uint8_t>(ReasonCode::PostOnlyWouldCross) == 32U);
+    CHECK(static_cast<uint8_t>(ReasonCode::ReduceOnlyWouldIncrease) == 33U);
+  }
+
+  // CancelReason 0..10, execInst flags, and mass-cancel enums
+  {
+    for (uint8_t i = 0; i <= 10U; ++i) {
+      const auto cr = cancel_reason_from_u8(i);
+      CHECK(cr.has_value());
+      CHECK(cancel_reason_name(*cr) != "Unknown");
+      CHECK(to_string(*cr) == cancel_reason_name(*cr));
+    }
+    CHECK(!cancel_reason_from_u8(11U).has_value());
+    CHECK(static_cast<uint8_t>(CancelReason::ReduceOnly) == 10U);
+    CHECK(cancel_reason_name(CancelReason::ReduceOnly) == "ReduceOnly");
+    CHECK(cancel_reason_to_ws(CancelReason::ReduceOnly) == "reduceOnly");
+
+    CHECK(kExecInstPostOnly == 0x01U);
+    CHECK(kExecInstReduceOnly == 0x02U);
+    CHECK((kExecInstPostOnly | kExecInstReduceOnly) == 0x03U);
+    CHECK(static_cast<uint8_t>(MassCancelScope::All) == 0U);
+    CHECK(static_cast<uint8_t>(MassCancelScope::Instrument) == 1U);
+    CHECK(static_cast<uint8_t>(MassCancelSide::Buy) == 0U);
+    CHECK(static_cast<uint8_t>(MassCancelSide::Sell) == 1U);
+    CHECK(static_cast<uint8_t>(MassCancelSide::Both) == 2U);
+    CHECK(static_cast<uint8_t>(MassCancelOutcome::Applied) == 0U);
+    CHECK(static_cast<uint8_t>(MassCancelOutcome::Rejected) == 1U);
   }
 
   // parse_u64 / parse_i64
