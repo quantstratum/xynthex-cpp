@@ -10,6 +10,9 @@
 
 namespace xynthex {
 
+/// Target Xynthex server release that this client version is built and verified against.
+inline constexpr std::string_view kXynthexServerVersion = "1.1.4";
+
 /// Categorized error codes returned by all xynthex-cpp operations.
 enum class ErrorCode : uint16_t {
   InvalidArgument = 1,

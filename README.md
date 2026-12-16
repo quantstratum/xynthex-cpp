@@ -2,6 +2,7 @@
 
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![Release](https://img.shields.io/github/v/release/quantstratum/xynthex-cpp)](https://github.com/quantstratum/xynthex-cpp/releases)
+[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.1.4-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.1.4)
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-blue.svg)](./CMakeLists.txt)
 [![CMake](https://img.shields.io/badge/cmake-4%2B-064F8C.svg)](./CMakeLists.txt)
 [![Stars](https://img.shields.io/github/stars/quantstratum/xynthex-cpp.svg)](https://github.com/quantstratum/xynthex-cpp/stargazers)
@@ -14,6 +15,15 @@
 Official ISO C++23 client library for [Xynthex](https://github.com/quantstratum/xynthex), the deterministic multi-instrument exchange simulator and live trading laboratory.
 
 `xynthex-cpp` provides wire-accurate, zero-float, RAII clients for all five Xynthex TLS gateways (**REST**, **WebSocket**, **FIX 4.4**, **SBE Order Entry / FIXP**, and **SBE Market Data**) using only the ISO C++23 standard library (`std::expected`), OpenSSL 3, and `nlohmann/json`. Every protocol codec is deterministic, testable over an injectable `ByteStream`, and compiled cleanly under `-Wall -Wextra -Wpedantic -Werror`.
+
+## Server Compatibility
+
+The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VERSION) and exposed as `xynthex::kXynthexServerVersion`.
+
+| `xynthex-cpp` | Xynthex Server | OpenAPI | SBE Schema | FIX 4.4 |
+|---|---|---|---|---|
+| `0.2.x` | `1.1.4` | `1.1.4` (20 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
+| `0.1.x` | `1.0.12` to `1.0.13` | `1.0.12` (14 paths) | `22617` v3 / FIXP `2748` v0 | `FIX.4.4` |
 
 ## Key Features
 
