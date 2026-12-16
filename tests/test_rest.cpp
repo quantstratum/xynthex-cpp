@@ -319,6 +319,99 @@ int main() {
     auto closed = client.close_session();
     CHECK(closed.has_value() && closed->closed == true);
     CHECK(last_req.find("DELETE /api/v1/session HTTP/1.1\r\n") == 0U);
+
+    // 7. v1.2.1 endpoints: account, positions, position, fills(..., adl), Error param/detail, User-Agent
+    CHECK(last_req.find("User-Agent: xynthex-cpp/0.3.0\r\n") != std::string::npos);
+
+    // GET /api/v1/fills with adl=true
+    next_status = "200 OK";
+    next_body = R"({"fills":[{"tradeId":"9","adl":true}],"through":"20","latest":"20","oldest":"5"})";
+    auto fl_adl = client.fills(5ULL, 10U, true);
+    CHECK(fl_adl.has_value() && fl_adl->fills.size() == 1U && fl_adl->through == 20ULL);
+    CHECK(last_req.find("GET /api/v1/fills?from=5&limit=10&adl=true HTTP/1.1\r\n") == 0U);
+
+    // GET /api/v1/account
+    next_body =
+        R"({"seq":"500","t":"1700000000","positionCount":2,"collateral":{"seq":"500","t":"1700000000","cash":"1000000","xyz":"500","equity":"1050000","collateral":"1040000","im":"120000","mm":"60000"},"liquidation":{"state":"ended","outcome":"recovered","seq":"490","t":"1699999000"},"settled":[{"seq":"480","t":"1699998000","instrument":3,"lots":"-10","price":"99.50","cash":"-99500"}]})";
+    auto acc = client.account();
+    CHECK(acc.has_value());
+    CHECK(last_req.find("GET /api/v1/account HTTP/1.1\r\n") == 0U);
+    CHECK(acc->seq == 500ULL && acc->t == 1700000000ULL && acc->position_count == 2ULL);
+    CHECK(acc->collateral.has_value());
+    CHECK(acc->collateral->cash == Int128::from_i64(1000000LL));
+    CHECK(acc->collateral->equity == Int128::from_i64(1050000LL));
+    CHECK(acc->collateral->im == Int128::from_i64(120000LL));
+    CHECK(acc->collateral->mm == Int128::from_i64(60000LL));
+    CHECK(acc->liquidation.has_value());
+    CHECK(acc->liquidation->state == "ended" && acc->liquidation->outcome == "recovered" &&
+          acc->liquidation->seq == 490ULL);
+    CHECK(acc->settled.size() == 1U);
+    CHECK(acc->settled[0].instrument == 3U && acc->settled[0].lots == -10LL &&
+          acc->settled[0].price == "99.50" && acc->settled[0].cash == Int128::from_i64(-99500LL));
+
+    // GET /api/v1/account with null collateral & liquidation
+    next_body = R"({"seq":"501","t":"1700000001","positionCount":0,"collateral":null,"liquidation":null,"settled":[]})";
+    auto acc_empty = client.account();
+    CHECK(acc_empty.has_value() && acc_empty->position_count == 0ULL &&
+          !acc_empty->collateral.has_value() && !acc_empty->liquidation.has_value() &&
+          acc_empty->settled.empty());
+
+    // GET /api/v1/positions with all query params + greeks + missing + next cursor
+    next_body =
+        R"({"seq":"510","t":"1700000010","positions":[{"positionId":"pos:1:acc","instrument":1,"lots":"15","basis":"150000","realised":"2500","fees":"-120","funding":"-30","entryPrice":"100.00","mark":"102.50","upnl":"3750","im":"20000","mm":"10000","greeks":{"forward":"102.55","iv":"0.65","unit":{"delta":"0.52","gamma":"0.01","vega":"12.3","theta":"-4.5"},"position":{"delta":"7.80","gamma":"0.15","vega":"184.5","theta":"-67.5"}}}],"next":"cur_2","missing":["pos:missing"],"greeks":[{"underlying":"XYZ","delta":"7.80","gamma":"0.15","vega":"184.5","theta":"-67.5"}]})";
+    PositionsQuery pq;
+    pq.instrument = 1U;
+    pq.underlying = "XYZ";
+    pq.kind = "option";
+    pq.position_ids = {"pos:1:acc", "pos:missing"};
+    pq.ids = "a,b";
+    pq.limit = 50U;
+    pq.cursor = "cur_1";
+    pq.include_greeks = true;
+    auto pos_list = client.positions(pq);
+    CHECK(pos_list.has_value());
+    CHECK(last_req.find(
+              "GET /api/v1/positions?instrument=1&underlying=XYZ&kind=option"
+              "&positionId=pos%3A1%3Aacc&positionId=pos%3Amissing&ids=a%2Cb"
+              "&limit=50&cursor=cur_1&includeGreeks=true HTTP/1.1\r\n") == 0U);
+    CHECK(pos_list->seq == 510ULL && pos_list->t == 1700000010ULL);
+    CHECK(pos_list->next == "cur_2");
+    CHECK(pos_list->missing.size() == 1U && pos_list->missing[0] == "pos:missing");
+    CHECK(pos_list->greeks.size() == 1U && pos_list->greeks[0].underlying == "XYZ" &&
+          pos_list->greeks[0].delta == "7.80");
+    CHECK(pos_list->positions.size() == 1U);
+    const auto& pv = pos_list->positions[0];
+    CHECK(pv.position_id == "pos:1:acc" && pv.instrument == 1U && pv.lots == 15LL);
+    CHECK(pv.basis == Int128::from_i64(150000LL) && pv.realised == Int128::from_i64(2500LL));
+    CHECK(pv.fees == Int128::from_i64(-120LL) && pv.funding == Int128::from_i64(-30LL));
+    CHECK(pv.entry_price == "100.00" && pv.mark == "102.50");
+    CHECK(pv.upnl == Int128::from_i64(3750LL) && pv.im == Int128::from_i64(20000LL) &&
+          pv.mm == Int128::from_i64(10000LL));
+    CHECK(pv.greeks.has_value());
+    CHECK(pv.greeks->forward == "102.55" && pv.greeks->iv == "0.65");
+    CHECK(pv.greeks->unit.delta == "0.52" && pv.greeks->position.theta == "-67.5");
+
+    // GET /api/v1/positions/{positionId}?includeGreeks=false
+    next_body =
+        R"({"seq":"511","t":"1700000011","position":{"positionId":"pos:1:acc","instrument":1,"lots":"-5","basis":"-50000","realised":"0","fees":"0","funding":"0"}})";
+    auto single = client.position("pos:1:acc", false);
+    CHECK(single.has_value());
+    CHECK(last_req.find("GET /api/v1/positions/pos%3A1%3Aacc?includeGreeks=false HTTP/1.1\r\n") ==
+          0U);
+    CHECK(single->seq == 511ULL && single->position.position_id == "pos:1:acc" &&
+          single->position.lots == -5LL && !single->position.greeks.has_value());
+
+    // ErrorBody with param & detail (404 UnknownPosition)
+    next_status = "404 Not Found";
+    next_body =
+        R"({"reason":"UnknownPosition","param":"positionId","detail":"position pos:404 not found"})";
+    auto missing_pos = client.position("pos:404");
+    CHECK(!missing_pos.has_value());
+    CHECK(missing_pos.error().code == ErrorCode::HttpError);
+    CHECK(missing_pos.error().detail_code == 404U);
+    CHECK(missing_pos.error().message == "UnknownPosition");
+    CHECK(missing_pos.error().param == "positionId");
+    CHECK(missing_pos.error().detail == "position pos:404 not found");
   }
 
   return 0;

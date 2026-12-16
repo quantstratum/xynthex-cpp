@@ -58,21 +58,32 @@ int main() {
     CHECK(!bad.has_value());
   }
 
-  // Unified ReasonCodes 0..33
+  // Unified ReasonCodes 0..34
   {
-    for (uint16_t i = 0; i <= 33U; ++i) {
+    CHECK(kXynthexServerVersion == "1.2.1");
+    for (uint16_t i = 0; i <= 34U; ++i) {
       const auto rc = reason_code_from_u16(i);
       CHECK(rc.has_value());
       CHECK(reason_code_name(*rc) != "Unknown");
       CHECK(to_string(*rc) == reason_code_name(*rc));
     }
-    CHECK(!reason_code_from_u16(34U).has_value());
+    CHECK(!reason_code_from_u16(35U).has_value());
     CHECK(reason_code_name(ReasonCode::UnknownInstrument) == "UnknownInstrument");
     CHECK(reason_code_name(ReasonCode::ReduceOnly) == "ReduceOnly");
     CHECK(reason_code_name(ReasonCode::PostOnlyWouldCross) == "PostOnlyWouldCross");
     CHECK(reason_code_name(ReasonCode::ReduceOnlyWouldIncrease) == "ReduceOnlyWouldIncrease");
+    CHECK(reason_code_name(ReasonCode::UnknownPosition) == "UnknownPosition");
     CHECK(static_cast<uint8_t>(ReasonCode::PostOnlyWouldCross) == 32U);
     CHECK(static_cast<uint8_t>(ReasonCode::ReduceOnlyWouldIncrease) == 33U);
+    CHECK(static_cast<uint8_t>(ReasonCode::UnknownPosition) == 34U);
+
+    const auto err = Error::make(ErrorCode::HttpError, "UnknownPosition", 404U, "positionId",
+                                 "no open position with id pos-99");
+    CHECK(err.code == ErrorCode::HttpError);
+    CHECK(err.message == "UnknownPosition");
+    CHECK(err.detail_code == 404U);
+    CHECK(err.param == "positionId");
+    CHECK(err.detail == "no open position with id pos-99");
   }
 
   // CancelReason 0..10, execInst flags, and mass-cancel enums

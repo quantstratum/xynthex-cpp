@@ -187,6 +187,126 @@ struct SessionAnswer {
   nlohmann::json raw;
 };
 
+/// Account collateral totals snapshot (v1.2.1).
+struct CollateralTotals {
+  uint64_t seq{0};
+  uint64_t t{0};
+  Int128 cash{};
+  Int128 xyz{};
+  Int128 equity{};
+  Int128 collateral{};
+  Int128 im{};
+  Int128 mm{};
+  nlohmann::json raw;
+};
+
+/// Account liquidation state snapshot (v1.2.1).
+struct Liquidation {
+  std::string state;
+  std::string outcome;
+  uint64_t seq{0};
+  uint64_t t{0};
+  nlohmann::json raw;
+};
+
+/// Settled instrument position entry (v1.2.1).
+struct SettledRow {
+  uint64_t seq{0};
+  uint64_t t{0};
+  uint32_t instrument{0};
+  int64_t lots{0};
+  std::string price;
+  Int128 cash{};
+  nlohmann::json raw;
+};
+
+/// First- and second-order option sensitivities (v1.2.1).
+struct Greeks {
+  std::string delta;
+  std::string gamma;
+  std::string vega;
+  std::string theta;
+};
+
+/// Per-position option Greeks (v1.2.1).
+struct PositionGreeks {
+  std::string forward;
+  std::optional<std::string> iv;
+  Greeks unit;
+  Greeks position;
+  nlohmann::json raw;
+};
+
+/// Aggregated portfolio Greeks per underlying (v1.2.1).
+struct UnderlyingGreeks {
+  std::string underlying;
+  std::string delta;
+  std::string gamma;
+  std::string vega;
+  std::string theta;
+  nlohmann::json raw;
+};
+
+/// Open position view returned by `/api/v1/positions` and `/api/v1/positions/{positionId}` (v1.2.1).
+struct PositionView {
+  std::string position_id;
+  uint32_t instrument{0};
+  int64_t lots{0};
+  Int128 basis{};
+  Int128 realised{};
+  Int128 fees{};
+  Int128 funding{};
+  std::optional<std::string> entry_price;
+  std::optional<std::string> mark;
+  std::optional<Int128> upnl;
+  std::optional<Int128> im;
+  std::optional<Int128> mm;
+  std::optional<PositionGreeks> greeks;
+  nlohmann::json raw;
+};
+
+/// Response from `GET /api/v1/account` (v1.2.1).
+struct AccountAnswer {
+  uint64_t seq{0};
+  uint64_t t{0};
+  uint64_t position_count{0};
+  std::optional<CollateralTotals> collateral;
+  std::optional<Liquidation> liquidation;
+  std::vector<SettledRow> settled;
+  nlohmann::json raw;
+};
+
+/// Optional query parameters for `GET /api/v1/positions` (v1.2.1).
+struct PositionsQuery {
+  std::optional<uint32_t> instrument;
+  std::optional<std::string> underlying;
+  std::optional<std::string> kind;
+  std::vector<std::string> position_ids;
+  std::optional<std::string> ids;
+  std::optional<uint32_t> limit;
+  std::optional<std::string> cursor;
+  std::optional<bool> include_greeks;
+};
+
+/// Response from `GET /api/v1/positions` (v1.2.1).
+struct PositionsAnswer {
+  uint64_t seq{0};
+  uint64_t t{0};
+  std::vector<PositionView> positions;
+  std::optional<std::string> next;
+  std::vector<std::string> missing;
+  std::vector<UnderlyingGreeks> greeks;
+  nlohmann::json raw;
+};
+
+/// Response from `GET /api/v1/positions/{positionId}` (v1.2.1).
+struct PositionAnswer {
+  uint64_t seq{0};
+  uint64_t t{0};
+  PositionView position;
+  nlohmann::json raw;
+};
+
 /// Request body for `POST /api/v1/orders`.
 struct NewOrderBody {
   uint64_t cl_ord_id{0};
@@ -292,9 +412,16 @@ class RestClient {
   [[nodiscard]] Result<OrderAnswer> place_trigger(const PlaceTriggerBody& body) const;
   [[nodiscard]] Result<OrderAnswer> cancel_trigger(uint64_t cl_ord_id) const;
   [[nodiscard]] Result<FillsAnswer> fills(std::optional<uint64_t> from = std::nullopt,
-                                          std::optional<uint32_t> limit = std::nullopt) const;
+                                          std::optional<uint32_t> limit = std::nullopt,
+                                          std::optional<bool> adl = std::nullopt) const;
   [[nodiscard]] Result<SessionAnswer> session() const;
   [[nodiscard]] Result<SessionAnswer> close_session() const;
+
+  // Account & Positions (v1.2.1)
+  [[nodiscard]] Result<AccountAnswer> account() const;
+  [[nodiscard]] Result<PositionsAnswer> positions(const PositionsQuery& query = {}) const;
+  [[nodiscard]] Result<PositionAnswer> position(
+      std::string_view position_id, std::optional<bool> include_greeks = std::nullopt) const;
 
  private:
   RestClient(std::string host, uint16_t port, std::string bearer_token, StreamFactory factory);

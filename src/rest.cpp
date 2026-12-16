@@ -159,6 +159,55 @@ Result<std::optional<uint32_t>> json_opt_u32(const nlohmann::json& obj, std::str
       Error::make(ErrorCode::ParseError, "expected u32 integer for " + std::string(key)));
 }
 
+Result<int64_t> json_i64_field(const nlohmann::json& obj, std::string_view key) {
+  const auto it = obj.find(std::string(key));
+  if (it == obj.end() || it->is_null()) {
+    return 0LL;
+  }
+  if (it->is_string()) {
+    return parse_i64(it->get_ref<const std::string&>());
+  }
+  if (it->is_number_integer()) {
+    return it->get<int64_t>();
+  }
+  return std::unexpected(
+      Error::make(ErrorCode::ParseError, "expected i64 string or integer for " + std::string(key)));
+}
+
+Result<Int128> json_i128_field(const nlohmann::json& obj, std::string_view key) {
+  const auto it = obj.find(std::string(key));
+  if (it == obj.end() || it->is_null()) {
+    return Int128{};
+  }
+  if (it->is_string()) {
+    return Int128::from_string(it->get_ref<const std::string&>());
+  }
+  if (it->is_number_integer()) {
+    return Int128::from_i64(it->get<int64_t>());
+  }
+  return std::unexpected(
+      Error::make(ErrorCode::ParseError, "expected i128 string or integer for " + std::string(key)));
+}
+
+Result<std::optional<Int128>> json_opt_i128(const nlohmann::json& obj, std::string_view key) {
+  const auto it = obj.find(std::string(key));
+  if (it == obj.end() || it->is_null()) {
+    return std::nullopt;
+  }
+  if (it->is_string()) {
+    auto v = Int128::from_string(it->get_ref<const std::string&>());
+    if (!v) {
+      return std::unexpected(v.error());
+    }
+    return *v;
+  }
+  if (it->is_number_integer()) {
+    return Int128::from_i64(it->get<int64_t>());
+  }
+  return std::unexpected(
+      Error::make(ErrorCode::ParseError, "expected i128 string or integer for " + std::string(key)));
+}
+
 std::vector<nlohmann::json> json_array_or_empty(const nlohmann::json& obj, std::string_view key) {
   std::vector<nlohmann::json> out;
   const auto it = obj.find(std::string(key));
@@ -346,6 +395,206 @@ std::string build_candle_query_string(const CandleQuery& q) {
   }
   if (q.segment.has_value()) {
     append_param("segment", *q.segment);
+  }
+  return qs;
+}
+
+Result<CollateralTotals> parse_collateral_totals(const nlohmann::json& j) {
+  if (!j.is_object()) {
+    return std::unexpected(
+        Error::make(ErrorCode::ParseError, "collateral totals must be a json object"));
+  }
+  auto seq = json_u64_field(j, "seq");
+  auto t = json_u64_field(j, "t");
+  auto cash = json_i128_field(j, "cash");
+  auto xyz = json_i128_field(j, "xyz");
+  auto equity = json_i128_field(j, "equity");
+  auto collateral = json_i128_field(j, "collateral");
+  auto im = json_i128_field(j, "im");
+  auto mm = json_i128_field(j, "mm");
+  if (!seq || !t || !cash || !xyz || !equity || !collateral || !im || !mm) {
+    return std::unexpected(
+        Error::make(ErrorCode::ParseError, "malformed fields in CollateralTotals"));
+  }
+  CollateralTotals out;
+  out.seq = *seq;
+  out.t = *t;
+  out.cash = *cash;
+  out.xyz = *xyz;
+  out.equity = *equity;
+  out.collateral = *collateral;
+  out.im = *im;
+  out.mm = *mm;
+  out.raw = j;
+  return out;
+}
+
+Result<Liquidation> parse_liquidation(const nlohmann::json& j) {
+  if (!j.is_object()) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "liquidation must be a json object"));
+  }
+  auto seq = json_u64_field(j, "seq");
+  auto t = json_u64_field(j, "t");
+  if (!seq || !t) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "malformed fields in Liquidation"));
+  }
+  Liquidation out;
+  out.state = json_string_or_empty(j, "state");
+  out.outcome = json_string_or_empty(j, "outcome");
+  out.seq = *seq;
+  out.t = *t;
+  out.raw = j;
+  return out;
+}
+
+Result<SettledRow> parse_settled_row(const nlohmann::json& j) {
+  if (!j.is_object()) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "settled row must be a json object"));
+  }
+  auto seq = json_u64_field(j, "seq");
+  auto t = json_u64_field(j, "t");
+  auto instrument = json_u32_field(j, "instrument");
+  auto lots = json_i64_field(j, "lots");
+  auto cash = json_i128_field(j, "cash");
+  if (!seq || !t || !instrument || !lots || !cash) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "malformed fields in SettledRow"));
+  }
+  SettledRow out;
+  out.seq = *seq;
+  out.t = *t;
+  out.instrument = *instrument;
+  out.lots = *lots;
+  out.price = json_string_or_empty(j, "price");
+  out.cash = *cash;
+  out.raw = j;
+  return out;
+}
+
+Result<Greeks> parse_greeks(const nlohmann::json& j) {
+  if (!j.is_object()) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "greeks must be a json object"));
+  }
+  Greeks out;
+  out.delta = json_string_or_empty(j, "delta");
+  out.gamma = json_string_or_empty(j, "gamma");
+  out.vega = json_string_or_empty(j, "vega");
+  out.theta = json_string_or_empty(j, "theta");
+  return out;
+}
+
+Result<PositionGreeks> parse_position_greeks(const nlohmann::json& j) {
+  if (!j.is_object()) {
+    return std::unexpected(
+        Error::make(ErrorCode::ParseError, "position greeks must be a json object"));
+  }
+  PositionGreeks out;
+  out.forward = json_string_or_empty(j, "forward");
+  out.iv = json_opt_string(j, "iv");
+  if (const auto it = j.find("unit"); it != j.end() && !it->is_null()) {
+    auto g = parse_greeks(*it);
+    if (!g) {
+      return std::unexpected(g.error());
+    }
+    out.unit = std::move(*g);
+  }
+  if (const auto it = j.find("position"); it != j.end() && !it->is_null()) {
+    auto g = parse_greeks(*it);
+    if (!g) {
+      return std::unexpected(g.error());
+    }
+    out.position = std::move(*g);
+  }
+  out.raw = j;
+  return out;
+}
+
+Result<UnderlyingGreeks> parse_underlying_greeks(const nlohmann::json& j) {
+  if (!j.is_object()) {
+    return std::unexpected(
+        Error::make(ErrorCode::ParseError, "underlying greeks must be a json object"));
+  }
+  UnderlyingGreeks out;
+  out.underlying = json_string_or_empty(j, "underlying");
+  out.delta = json_string_or_empty(j, "delta");
+  out.gamma = json_string_or_empty(j, "gamma");
+  out.vega = json_string_or_empty(j, "vega");
+  out.theta = json_string_or_empty(j, "theta");
+  out.raw = j;
+  return out;
+}
+
+Result<PositionView> parse_position_view(const nlohmann::json& j) {
+  if (!j.is_object()) {
+    return std::unexpected(
+        Error::make(ErrorCode::ParseError, "position view must be a json object"));
+  }
+  auto instrument = json_u32_field(j, "instrument");
+  auto lots = json_i64_field(j, "lots");
+  auto basis = json_i128_field(j, "basis");
+  auto realised = json_i128_field(j, "realised");
+  auto fees = json_i128_field(j, "fees");
+  auto funding = json_i128_field(j, "funding");
+  auto upnl = json_opt_i128(j, "upnl");
+  auto im = json_opt_i128(j, "im");
+  auto mm = json_opt_i128(j, "mm");
+  if (!instrument || !lots || !basis || !realised || !fees || !funding || !upnl || !im || !mm) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "malformed fields in PositionView"));
+  }
+  PositionView out;
+  out.position_id = json_string_or_empty(j, "positionId");
+  out.instrument = *instrument;
+  out.lots = *lots;
+  out.basis = *basis;
+  out.realised = *realised;
+  out.fees = *fees;
+  out.funding = *funding;
+  out.entry_price = json_opt_string(j, "entryPrice");
+  out.mark = json_opt_string(j, "mark");
+  out.upnl = *upnl;
+  out.im = *im;
+  out.mm = *mm;
+  if (const auto it = j.find("greeks"); it != j.end() && !it->is_null()) {
+    auto g = parse_position_greeks(*it);
+    if (!g) {
+      return std::unexpected(g.error());
+    }
+    out.greeks = std::move(*g);
+  }
+  out.raw = j;
+  return out;
+}
+
+std::string build_positions_query_string(const PositionsQuery& q) {
+  std::string qs;
+  auto append_param = [&](std::string_view k, std::string_view v) {
+    qs.push_back(qs.empty() ? '?' : '&');
+    qs.append(k);
+    qs.push_back('=');
+    qs.append(url_encode(v));
+  };
+  if (q.instrument.has_value()) {
+    append_param("instrument", std::to_string(*q.instrument));
+  }
+  if (q.underlying.has_value()) {
+    append_param("underlying", *q.underlying);
+  }
+  if (q.kind.has_value()) {
+    append_param("kind", *q.kind);
+  }
+  for (const auto& pid : q.position_ids) {
+    append_param("positionId", pid);
+  }
+  if (q.ids.has_value()) {
+    append_param("ids", *q.ids);
+  }
+  if (q.limit.has_value()) {
+    append_param("limit", std::to_string(*q.limit));
+  }
+  if (q.cursor.has_value()) {
+    append_param("cursor", *q.cursor);
+  }
+  if (q.include_greeks.has_value()) {
+    append_param("includeGreeks", *q.include_greeks ? "true" : "false");
   }
   return qs;
 }
@@ -584,7 +833,7 @@ Result<HttpResponse> RestClient::perform_request(std::string_view method,
     req.push_back(':');
     req.append(std::to_string(port_));
   }
-  req.append("\r\nAccept: application/json\r\nUser-Agent: xynthex-cpp/0.2.0\r\nConnection: close\r\n");
+  req.append("\r\nAccept: application/json\r\nUser-Agent: xynthex-cpp/0.3.0\r\nConnection: close\r\n");
   if (require_auth) {
     req.append("Authorization: Bearer ");
     req.append(bearer_token_);
@@ -623,15 +872,22 @@ Result<nlohmann::json> RestClient::request_json(
   }
   if (resp->status_code < 200U || resp->status_code >= 300U) {
     std::string reason = "http status " + std::to_string(resp->status_code);
+    std::optional<std::string> param;
+    std::optional<std::string> detail;
     try {
       const auto err_json = nlohmann::json::parse(resp->body);
-      if (err_json.is_object() && err_json.contains("reason") && err_json["reason"].is_string()) {
-        reason = err_json["reason"].get<std::string>();
+      if (err_json.is_object()) {
+        if (err_json.contains("reason") && err_json["reason"].is_string()) {
+          reason = err_json["reason"].get<std::string>();
+        }
+        param = json_opt_string(err_json, "param");
+        detail = json_opt_string(err_json, "detail");
       }
     } catch (...) {
       // Preserve generic HTTP status reason when body is not JSON.
     }
-    return std::unexpected(Error::make(ErrorCode::HttpError, std::move(reason), resp->status_code));
+    return std::unexpected(Error::make(ErrorCode::HttpError, std::move(reason), resp->status_code,
+                                       std::move(param), std::move(detail)));
   }
 
   try {
@@ -1064,7 +1320,8 @@ Result<OrderAnswer> RestClient::cancel_trigger(uint64_t cl_ord_id) const {
 }
 
 Result<FillsAnswer> RestClient::fills(std::optional<uint64_t> from,
-                                      std::optional<uint32_t> limit) const {
+                                      std::optional<uint32_t> limit,
+                                      std::optional<bool> adl) const {
   std::string path = "/api/v1/fills";
   auto append_param = [&](std::string_view k, const std::string& v) {
     path.push_back(path.find('?') == std::string::npos ? '?' : '&');
@@ -1077,6 +1334,9 @@ Result<FillsAnswer> RestClient::fills(std::optional<uint64_t> from,
   }
   if (limit.has_value()) {
     append_param("limit", std::to_string(*limit));
+  }
+  if (adl.has_value()) {
+    append_param("adl", *adl ? "true" : "false");
   }
   auto j = get_json(path, true);
   if (!j) {
@@ -1114,6 +1374,133 @@ Result<SessionAnswer> RestClient::close_session() const {
     return std::unexpected(j.error());
   }
   return parse_session_answer(std::move(*j));
+}
+
+Result<AccountAnswer> RestClient::account() const {
+  auto j = get_json("/api/v1/account", true);
+  if (!j) {
+    return std::unexpected(j.error());
+  }
+  if (!j->is_object()) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "account must be a json object"));
+  }
+  auto seq = json_u64_field(*j, "seq");
+  auto t = json_u64_field(*j, "t");
+  auto position_count = json_u64_field(*j, "positionCount");
+  if (!seq || !t || !position_count) {
+    return std::unexpected(
+        Error::make(ErrorCode::ParseError, "malformed numeric fields in account"));
+  }
+  AccountAnswer ans;
+  ans.seq = *seq;
+  ans.t = *t;
+  ans.position_count = *position_count;
+  if (const auto it = j->find("collateral"); it != j->end() && !it->is_null()) {
+    auto col = parse_collateral_totals(*it);
+    if (!col) {
+      return std::unexpected(col.error());
+    }
+    ans.collateral = std::move(*col);
+  }
+  if (const auto it = j->find("liquidation"); it != j->end() && !it->is_null()) {
+    auto liq = parse_liquidation(*it);
+    if (!liq) {
+      return std::unexpected(liq.error());
+    }
+    ans.liquidation = std::move(*liq);
+  }
+  if (const auto it = j->find("settled"); it != j->end() && it->is_array()) {
+    ans.settled.reserve(it->size());
+    for (const auto& elem : *it) {
+      auto row = parse_settled_row(elem);
+      if (!row) {
+        return std::unexpected(row.error());
+      }
+      ans.settled.push_back(std::move(*row));
+    }
+  }
+  ans.raw = std::move(*j);
+  return ans;
+}
+
+Result<PositionsAnswer> RestClient::positions(const PositionsQuery& query) const {
+  std::string path = "/api/v1/positions";
+  path.append(build_positions_query_string(query));
+  auto j = get_json(path, true);
+  if (!j) {
+    return std::unexpected(j.error());
+  }
+  if (!j->is_object()) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "positions must be a json object"));
+  }
+  auto seq = json_u64_field(*j, "seq");
+  auto t = json_u64_field(*j, "t");
+  if (!seq || !t) {
+    return std::unexpected(
+        Error::make(ErrorCode::ParseError, "malformed numeric fields in positions"));
+  }
+  PositionsAnswer ans;
+  ans.seq = *seq;
+  ans.t = *t;
+  if (const auto it = j->find("positions"); it != j->end() && it->is_array()) {
+    ans.positions.reserve(it->size());
+    for (const auto& elem : *it) {
+      auto pv = parse_position_view(elem);
+      if (!pv) {
+        return std::unexpected(pv.error());
+      }
+      ans.positions.push_back(std::move(*pv));
+    }
+  }
+  ans.next = json_opt_string(*j, "next");
+  if (const auto it = j->find("missing"); it != j->end() && it->is_array()) {
+    ans.missing.reserve(it->size());
+    for (const auto& elem : *it) {
+      if (elem.is_string()) {
+        ans.missing.push_back(elem.get<std::string>());
+      }
+    }
+  }
+  if (const auto it = j->find("greeks"); it != j->end() && it->is_array()) {
+    ans.greeks.reserve(it->size());
+    for (const auto& elem : *it) {
+      auto ug = parse_underlying_greeks(elem);
+      if (!ug) {
+        return std::unexpected(ug.error());
+      }
+      ans.greeks.push_back(std::move(*ug));
+    }
+  }
+  ans.raw = std::move(*j);
+  return ans;
+}
+
+Result<PositionAnswer> RestClient::position(std::string_view position_id,
+                                            std::optional<bool> include_greeks) const {
+  std::string path = "/api/v1/positions/" + url_encode(position_id);
+  if (include_greeks.has_value()) {
+    path.append("?includeGreeks=");
+    path.append(*include_greeks ? "true" : "false");
+  }
+  auto j = get_json(path, true);
+  if (!j) {
+    return std::unexpected(j.error());
+  }
+  if (!j->is_object() || !j->contains("position")) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "missing position field"));
+  }
+  auto seq = json_u64_field(*j, "seq");
+  auto t = json_u64_field(*j, "t");
+  auto pos = parse_position_view((*j)["position"]);
+  if (!seq || !t || !pos) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "malformed fields in PositionAnswer"));
+  }
+  PositionAnswer ans;
+  ans.seq = *seq;
+  ans.t = *t;
+  ans.position = std::move(*pos);
+  ans.raw = std::move(*j);
+  return ans;
 }
 
 }  // namespace xynthex

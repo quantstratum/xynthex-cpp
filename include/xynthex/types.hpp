@@ -11,7 +11,7 @@
 namespace xynthex {
 
 /// Target Xynthex server release that this client version is built and verified against.
-inline constexpr std::string_view kXynthexServerVersion = "1.1.4";
+inline constexpr std::string_view kXynthexServerVersion = "1.2.1";
 
 /// Categorized error codes returned by all xynthex-cpp operations.
 enum class ErrorCode : uint16_t {
@@ -36,10 +36,14 @@ struct Error {
   ErrorCode code{ErrorCode::ProtocolError};
   std::string message;
   std::optional<uint16_t> detail_code;
+  std::optional<std::string> param;
+  std::optional<std::string> detail;
 
   [[nodiscard]] static Error make(ErrorCode c, std::string msg,
-                                  std::optional<uint16_t> detail = std::nullopt) {
-    return Error{c, std::move(msg), detail};
+                                  std::optional<uint16_t> detail_code_val = std::nullopt,
+                                  std::optional<std::string> param_val = std::nullopt,
+                                  std::optional<std::string> detail_val = std::nullopt) {
+    return Error{c, std::move(msg), detail_code_val, std::move(param_val), std::move(detail_val)};
   }
 };
 
@@ -109,7 +113,7 @@ struct Dec128 {
   [[nodiscard]] static Result<Dec128> from_string(std::string_view text);
 };
 
-/// Unified Xynthex reason codes (S1, 0..33).
+/// Unified Xynthex reason codes (S1, 0..34).
 enum class ReasonCode : uint8_t {
   UnknownInstrument = 0,
   NotActive = 1,
@@ -145,6 +149,7 @@ enum class ReasonCode : uint8_t {
   ReduceOnly = 31,
   PostOnlyWouldCross = 32,
   ReduceOnlyWouldIncrease = 33,
+  UnknownPosition = 34,
 };
 
 [[nodiscard]] std::string_view reason_code_name(ReasonCode code) noexcept;

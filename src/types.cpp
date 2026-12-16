@@ -248,7 +248,7 @@ Result<Dec128> Dec128::from_string(std::string_view text) {
 }
 
 std::string_view reason_code_name(ReasonCode code) noexcept {
-  static constexpr std::array<std::string_view, 34> kNames = {
+  static constexpr std::array<std::string_view, 35> kNames = {
       "UnknownInstrument",      "NotActive",          "DuplicateClOrdId",
       "QuantityOutOfRange",     "ZeroPrice",          "ZeroQuantity",
       "RateLimited",            "InsufficientCollateral", "AdmissionOther",
@@ -260,7 +260,7 @@ std::string_view reason_code_name(ReasonCode code) noexcept {
       "UnknownOrderRef",        "Unsupported",        "RunEnded",
       "NotLoggedOn",            "NotAuthorized",      "UnknownAccount",
       "NotExternal",            "ReduceOnly",         "PostOnlyWouldCross",
-      "ReduceOnlyWouldIncrease",
+      "ReduceOnlyWouldIncrease", "UnknownPosition",
   };
   const auto idx = static_cast<size_t>(code);
   if (idx < kNames.size()) {
@@ -270,7 +270,7 @@ std::string_view reason_code_name(ReasonCode code) noexcept {
 }
 
 std::optional<ReasonCode> reason_code_from_u16(uint16_t raw) noexcept {
-  if (raw <= 33U) {
+  if (raw <= 34U) {
     return static_cast<ReasonCode>(raw);
   }
   return std::nullopt;
