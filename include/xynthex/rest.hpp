@@ -67,6 +67,24 @@ struct RunAnswer {
   nlohmann::json raw;
 };
 
+/// Run history entry returned by `GET /api/v1/runs` (v1.2.12).
+struct RunRow {
+  std::string run_id;
+  std::string status;
+  uint64_t start_wall{0};
+  std::optional<uint64_t> end_wall;
+  uint64_t start_t{0};
+  std::optional<uint64_t> end_t;
+  nlohmann::json raw;
+};
+
+/// Response from `GET /api/v1/runs` (v1.2.12).
+struct RunsAnswer {
+  std::vector<RunRow> runs;
+  std::optional<uint64_t> next;
+  nlohmann::json raw;
+};
+
 /// Instrument definition returned by `/api/v1/instruments` and `/api/v1/instruments/{id}`.
 struct InstrumentDefinition {
   uint32_t instrument{0};
@@ -90,6 +108,7 @@ struct InstrumentDefinition {
 };
 
 struct InstrumentsAnswer {
+  std::optional<std::string> run_id;
   uint64_t def_seq{0};
   std::vector<InstrumentDefinition> instruments;
   uint64_t feed_seq{0};
@@ -172,6 +191,7 @@ struct MassCancelAnswer {
 
 /// Response from `GET /api/v1/fills`.
 struct FillsAnswer {
+  std::optional<std::string> run_id;
   std::vector<nlohmann::json> fills;
   uint64_t through{0};
   uint64_t latest{0};
@@ -209,7 +229,7 @@ struct Liquidation {
   nlohmann::json raw;
 };
 
-/// Settled instrument position entry (v1.2.1).
+/// Settled instrument position entry (v1.2.1; at_run_start added in v1.2.12).
 struct SettledRow {
   uint64_t seq{0};
   uint64_t t{0};
@@ -217,6 +237,7 @@ struct SettledRow {
   int64_t lots{0};
   std::string price;
   Int128 cash{};
+  std::optional<std::string> at_run_start;
   nlohmann::json raw;
 };
 
@@ -265,7 +286,16 @@ struct PositionView {
   nlohmann::json raw;
 };
 
-/// Response from `GET /api/v1/account` (v1.2.1).
+/// Previous run PnL summary on `GET /api/v1/account` (v1.2.12).
+struct AccountPreviousRun {
+  std::string run_id;
+  Int128 realised{};
+  Int128 fees{};
+  Int128 funding{};
+  nlohmann::json raw;
+};
+
+/// Response from `GET /api/v1/account` (v1.2.1; previous_run added in v1.2.12).
 struct AccountAnswer {
   uint64_t seq{0};
   uint64_t t{0};
@@ -273,6 +303,7 @@ struct AccountAnswer {
   std::optional<CollateralTotals> collateral;
   std::optional<Liquidation> liquidation;
   std::vector<SettledRow> settled;
+  std::optional<AccountPreviousRun> previous_run;
   nlohmann::json raw;
 };
 
@@ -310,7 +341,8 @@ struct PositionAnswer {
 /// Request body for `POST /api/v1/orders`.
 struct NewOrderBody {
   uint64_t cl_ord_id{0};
-  uint32_t instrument{0};
+  std::optional<uint32_t> instrument;
+  std::optional<std::string> symbol;
   Side side{Side::Buy};
   uint64_t qty{0};
   OrdType ord_type{OrdType::Limit};
@@ -379,6 +411,8 @@ class RestClient {
 
   // Authenticated Bearer endpoints
   [[nodiscard]] Result<RunAnswer> run() const;
+  [[nodiscard]] Result<RunsAnswer> runs(std::optional<uint64_t> before = std::nullopt,
+                                        std::optional<uint32_t> limit = std::nullopt) const;
   [[nodiscard]] Result<InstrumentsAnswer> instruments(
       std::optional<std::string_view> status_filter = std::nullopt) const;
   [[nodiscard]] Result<InstrumentAnswer> instrument(uint32_t id) const;
@@ -411,9 +445,11 @@ class RestClient {
   [[nodiscard]] Result<OrderAnswer> cancel_order_by_client_id(uint64_t cl_ord_id) const;
   [[nodiscard]] Result<OrderAnswer> place_trigger(const PlaceTriggerBody& body) const;
   [[nodiscard]] Result<OrderAnswer> cancel_trigger(uint64_t cl_ord_id) const;
-  [[nodiscard]] Result<FillsAnswer> fills(std::optional<uint64_t> from = std::nullopt,
-                                          std::optional<uint32_t> limit = std::nullopt,
-                                          std::optional<bool> adl = std::nullopt) const;
+  [[nodiscard]] Result<FillsAnswer> fills(
+      std::optional<uint64_t> from = std::nullopt,
+      std::optional<uint32_t> limit = std::nullopt,
+      std::optional<bool> adl = std::nullopt,
+      std::optional<std::string_view> run_id = std::nullopt) const;
   [[nodiscard]] Result<SessionAnswer> session() const;
   [[nodiscard]] Result<SessionAnswer> close_session() const;
 

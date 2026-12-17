@@ -321,7 +321,7 @@ int main() {
     CHECK(last_req.find("DELETE /api/v1/session HTTP/1.1\r\n") == 0U);
 
     // 7. v1.2.1 endpoints: account, positions, position, fills(..., adl), Error param/detail, User-Agent
-    CHECK(last_req.find("User-Agent: xynthex-cpp/0.3.0\r\n") != std::string::npos);
+    CHECK(last_req.find("User-Agent: xynthex-cpp/0.4.0\r\n") != std::string::npos);
 
     // GET /api/v1/fills with adl=true
     next_status = "200 OK";
@@ -412,6 +412,92 @@ int main() {
     CHECK(missing_pos.error().message == "UnknownPosition");
     CHECK(missing_pos.error().param == "positionId");
     CHECK(missing_pos.error().detail == "position pos:404 not found");
+
+    // 8. v1.2.12 endpoints & schema additions
+    // GET /api/v1/runs with before & limit
+    next_status = "200 OK";
+    next_body =
+        R"({"runs":[{"runId":"run-2026-02","status":"running","startWall":"1700002000","endWall":null,"startT":"100","endT":null},{"runId":"run-2026-01","status":"ended","startWall":"1700001000","endWall":"1700001999","startT":"0","endT":"999"}],"next":"1700001000"})";
+    auto runs_ans = client.runs(1700003000ULL, 50U);
+    CHECK(runs_ans.has_value());
+    CHECK(last_req.find("GET /api/v1/runs?before=1700003000&limit=50 HTTP/1.1\r\n") == 0U);
+    CHECK(runs_ans->next == 1700001000ULL);
+    CHECK(runs_ans->runs.size() == 2U);
+    CHECK(runs_ans->runs[0].run_id == "run-2026-02" && runs_ans->runs[0].status == "running" &&
+          runs_ans->runs[0].start_wall == 1700002000ULL && !runs_ans->runs[0].end_wall.has_value() &&
+          runs_ans->runs[0].start_t == 100ULL && !runs_ans->runs[0].end_t.has_value());
+    CHECK(runs_ans->runs[1].run_id == "run-2026-01" && runs_ans->runs[1].status == "ended" &&
+          runs_ans->runs[1].end_wall == 1700001999ULL && runs_ans->runs[1].end_t == 999ULL);
+
+    // GET /api/v1/runs without query params and null next
+    next_body = R"({"runs":[],"next":null})";
+    auto runs_empty = client.runs();
+    CHECK(runs_empty.has_value() && runs_empty->runs.empty() && !runs_empty->next.has_value());
+    CHECK(last_req.find("GET /api/v1/runs HTTP/1.1\r\n") == 0U);
+
+    // POST /api/v1/orders with symbol (omitting instrument)
+    next_status = "200 OK";
+    next_body = R"({"outcome":"accepted","orderId":"501","clOrdId":"3001","status":"new","reports":[]})";
+    auto placed_sym = client.place_order({
+        .cl_ord_id = 3001ULL,
+        .symbol = std::string("XYZ-PERP"),
+        .side = Side::Buy,
+        .qty = 4ULL,
+        .ord_type = OrdType::Limit,
+        .price = Uint128::from_u64(10100ULL),
+        .tif = TimeInForce::Gtc,
+    });
+    CHECK(placed_sym.has_value() && placed_sym->order_id == 501ULL);
+    {
+      const auto body_pos = last_req.find("\r\n\r\n");
+      CHECK(body_pos != std::string::npos);
+      const auto j = nlohmann::json::parse(last_req.substr(body_pos + 4U));
+      CHECK(!j.contains("instrument"));
+      CHECK(j["symbol"] == "XYZ-PERP");
+      CHECK(j["clOrdId"] == "3001" && j["side"] == "buy" && j["qty"] == "4");
+    }
+
+    // GET /api/v1/instruments with runId
+    next_body =
+        R"({"runId":"run-2026-02","defSeq":"12","instruments":[{"instrument":1,"symbol":"XYZ-PERP","kind":"perp","underlying":"XYZ","quote":"USDC","settlement":"USDC","contractSize":"1","tick":"0.01","lot":"1","minQty":"1","maxQty":"1000","feeSchedule":0,"expiry":"0","listingTime":"0","strike":"0","putCall":"","status":"active"}],"feedSeq":"100","releaseT":"200"})";
+    auto insts = client.instruments("active");
+    CHECK(insts.has_value());
+    CHECK(insts->run_id == "run-2026-02");
+    CHECK(insts->def_seq == 12ULL && insts->instruments.size() == 1U);
+
+    // GET /api/v1/fills with runId query param and runId in response
+    next_body =
+        R"({"runId":"run-2026-01","fills":[{"tradeId":"42"}],"through":"50","latest":"50","oldest":"1"})";
+    auto fl_run = client.fills(1ULL, 20U, false, "run-2026-01");
+    CHECK(fl_run.has_value());
+    CHECK(last_req.find("GET /api/v1/fills?from=1&limit=20&adl=false&runId=run-2026-01 HTTP/1.1\r\n") ==
+          0U);
+    CHECK(fl_run->run_id == "run-2026-01");
+    CHECK(fl_run->fills.size() == 1U && fl_run->through == 50ULL);
+
+    // GET /api/v1/fills with unknown runId -> 404 UnknownRun
+    next_status = "404 Not Found";
+    next_body = R"({"reason":"UnknownRun","param":"runId","detail":"run not found"})";
+    auto fl_missing = client.fills(std::nullopt, std::nullopt, std::nullopt, "run-missing");
+    CHECK(!fl_missing.has_value());
+    CHECK(fl_missing.error().code == ErrorCode::HttpError);
+    CHECK(fl_missing.error().detail_code == 404U);
+    CHECK(fl_missing.error().message == "UnknownRun");
+    CHECK(fl_missing.error().param == "runId");
+
+    // GET /api/v1/account with previousRun and settled[].atRunStart
+    next_status = "200 OK";
+    next_body =
+        R"({"seq":"600","t":"1700002500","positionCount":1,"collateral":null,"liquidation":null,"settled":[{"seq":"590","t":"1700002000","instrument":2,"lots":"5","price":"101.25","cash":"50625","atRunStart":"XYZ-PERP"}],"previousRun":{"runId":"run-2026-01","realised":"150000","fees":"-4200","funding":"1250"}})";
+    auto acc_prev = client.account();
+    CHECK(acc_prev.has_value());
+    CHECK(acc_prev->settled.size() == 1U);
+    CHECK(acc_prev->settled[0].at_run_start == "XYZ-PERP");
+    CHECK(acc_prev->previous_run.has_value());
+    CHECK(acc_prev->previous_run->run_id == "run-2026-01");
+    CHECK(acc_prev->previous_run->realised == Int128::from_i64(150000LL));
+    CHECK(acc_prev->previous_run->fees == Int128::from_i64(-4200LL));
+    CHECK(acc_prev->previous_run->funding == Int128::from_i64(1250LL));
   }
 
   return 0;

@@ -277,10 +277,11 @@ std::optional<ReasonCode> reason_code_from_u16(uint16_t raw) noexcept {
 }
 
 std::string_view cancel_reason_name(CancelReason reason) noexcept {
-  static constexpr std::array<std::string_view, 11> kNames = {
+  static constexpr std::array<std::string_view, 13> kNames = {
       "Requested",           "IocRemainder",  "EngineAbort",  "ResidualRefused",
       "SelfTradePrevention", "MassCancel",    "Liquidation",  "AutoDeleverage",
-      "ReplaceRejected",     "SessionClose",  "ReduceOnly",
+      "ReplaceRejected",     "SessionClose",  "ReduceOnly",   "Expired",
+      "PriceBand",
   };
   const auto idx = static_cast<size_t>(reason);
   if (idx < kNames.size()) {
@@ -290,17 +291,18 @@ std::string_view cancel_reason_name(CancelReason reason) noexcept {
 }
 
 std::optional<CancelReason> cancel_reason_from_u8(uint8_t raw) noexcept {
-  if (raw <= 10U) {
+  if (raw <= 12U) {
     return static_cast<CancelReason>(raw);
   }
   return std::nullopt;
 }
 
 std::string_view cancel_reason_to_ws(CancelReason reason) noexcept {
-  static constexpr std::array<std::string_view, 11> kWsNames = {
+  static constexpr std::array<std::string_view, 13> kWsNames = {
       "requested",           "iocRemainder",  "engineAbort",  "residualRefused",
       "selfTradePrevention", "massCancel",    "liquidation",  "autoDeleverage",
-      "replaceRejected",     "sessionClose",  "reduceOnly",
+      "replaceRejected",     "sessionClose",  "reduceOnly",   "expired",
+      "priceBand",
   };
   const auto idx = static_cast<size_t>(reason);
   if (idx < kWsNames.size()) {

@@ -60,7 +60,7 @@ int main() {
 
   // Unified ReasonCodes 0..34
   {
-    CHECK(kXynthexServerVersion == "1.2.1");
+    CHECK(kXynthexServerVersion == "1.2.12");
     for (uint16_t i = 0; i <= 34U; ++i) {
       const auto rc = reason_code_from_u16(i);
       CHECK(rc.has_value());
@@ -86,18 +86,24 @@ int main() {
     CHECK(err.detail == "no open position with id pos-99");
   }
 
-  // CancelReason 0..10, execInst flags, and mass-cancel enums
+  // CancelReason 0..12, execInst flags, and mass-cancel enums
   {
-    for (uint8_t i = 0; i <= 10U; ++i) {
+    for (uint8_t i = 0; i <= 12U; ++i) {
       const auto cr = cancel_reason_from_u8(i);
       CHECK(cr.has_value());
       CHECK(cancel_reason_name(*cr) != "Unknown");
       CHECK(to_string(*cr) == cancel_reason_name(*cr));
     }
-    CHECK(!cancel_reason_from_u8(11U).has_value());
+    CHECK(!cancel_reason_from_u8(13U).has_value());
     CHECK(static_cast<uint8_t>(CancelReason::ReduceOnly) == 10U);
     CHECK(cancel_reason_name(CancelReason::ReduceOnly) == "ReduceOnly");
     CHECK(cancel_reason_to_ws(CancelReason::ReduceOnly) == "reduceOnly");
+    CHECK(static_cast<uint8_t>(CancelReason::Expired) == 11U);
+    CHECK(cancel_reason_name(CancelReason::Expired) == "Expired");
+    CHECK(cancel_reason_to_ws(CancelReason::Expired) == "expired");
+    CHECK(static_cast<uint8_t>(CancelReason::PriceBand) == 12U);
+    CHECK(cancel_reason_name(CancelReason::PriceBand) == "PriceBand");
+    CHECK(cancel_reason_to_ws(CancelReason::PriceBand) == "priceBand");
 
     CHECK(kExecInstPostOnly == 0x01U);
     CHECK(kExecInstReduceOnly == 0x02U);

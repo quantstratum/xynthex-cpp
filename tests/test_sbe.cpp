@@ -199,13 +199,23 @@ int main() {
     CHECK(r.side == MassCancelSide::Both && r.triggers && r.outcome == MassCancelOutcome::Applied);
     CHECK(r.orders == 11U && r.triggers_cancelled == 3U && r.reason == 0U);
 
-    // OrderDone (114) with CancelReason::ReduceOnly (10)
+    // OrderDone (114) with CancelReason::ReduceOnly (10), Expired (11), PriceBand (12)
     auto done = make_sbe(89U, 114U, kXynthexSchemaId, kXynthexVersion);
     done[8U + 87U] = 1U;  // Cancelled
     done[8U + 88U] = static_cast<uint8_t>(CancelReason::ReduceOnly);
     auto dec_done = decode_sbe_oe_message(done);
     CHECK(dec_done.has_value() && std::holds_alternative<SbeOrderDone>(*dec_done));
     CHECK(std::get<SbeOrderDone>(*dec_done).cancel_reason == 10U);
+
+    done[8U + 88U] = static_cast<uint8_t>(CancelReason::Expired);
+    dec_done = decode_sbe_oe_message(done);
+    CHECK(dec_done.has_value() && std::holds_alternative<SbeOrderDone>(*dec_done));
+    CHECK(std::get<SbeOrderDone>(*dec_done).cancel_reason == 11U);
+
+    done[8U + 88U] = static_cast<uint8_t>(CancelReason::PriceBand);
+    dec_done = decode_sbe_oe_message(done);
+    CHECK(dec_done.has_value() && std::holds_alternative<SbeOrderDone>(*dec_done));
+    CHECK(std::get<SbeOrderDone>(*dec_done).cancel_reason == 12U);
   }
 
   // 4. SBE-MD decoding: MdLogonAck (2), InstrumentDefinition (8), BookSnapshot (10), Trade (12)

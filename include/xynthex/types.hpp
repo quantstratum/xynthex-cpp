@@ -11,7 +11,7 @@
 namespace xynthex {
 
 /// Target Xynthex server release that this client version is built and verified against.
-inline constexpr std::string_view kXynthexServerVersion = "1.2.1";
+inline constexpr std::string_view kXynthexServerVersion = "1.2.12";
 
 /// Categorized error codes returned by all xynthex-cpp operations.
 enum class ErrorCode : uint16_t {
@@ -158,7 +158,7 @@ enum class ReasonCode : uint8_t {
 }
 [[nodiscard]] std::optional<ReasonCode> reason_code_from_u16(uint16_t raw) noexcept;
 
-/// Why an order ended cancelled (matches SBE OrderDone.cancelReason 0..10).
+/// Why an order ended cancelled (matches SBE OrderDone.cancelReason 0..12).
 enum class CancelReason : uint8_t {
   Requested = 0,
   IocRemainder = 1,
@@ -171,6 +171,8 @@ enum class CancelReason : uint8_t {
   ReplaceRejected = 8,
   SessionClose = 9,
   ReduceOnly = 10,
+  Expired = 11,
+  PriceBand = 12,
 };
 
 [[nodiscard]] std::string_view cancel_reason_name(CancelReason reason) noexcept;

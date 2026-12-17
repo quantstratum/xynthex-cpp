@@ -466,6 +466,50 @@ Result<SettledRow> parse_settled_row(const nlohmann::json& j) {
   out.lots = *lots;
   out.price = json_string_or_empty(j, "price");
   out.cash = *cash;
+  out.at_run_start = json_opt_string(j, "atRunStart");
+  out.raw = j;
+  return out;
+}
+
+Result<AccountPreviousRun> parse_account_previous_run(const nlohmann::json& j) {
+  if (!j.is_object()) {
+    return std::unexpected(
+        Error::make(ErrorCode::ParseError, "account previousRun must be a json object"));
+  }
+  auto realised = json_i128_field(j, "realised");
+  auto fees = json_i128_field(j, "fees");
+  auto funding = json_i128_field(j, "funding");
+  if (!realised || !fees || !funding) {
+    return std::unexpected(
+        Error::make(ErrorCode::ParseError, "malformed fields in AccountPreviousRun"));
+  }
+  AccountPreviousRun out;
+  out.run_id = json_string_or_empty(j, "runId");
+  out.realised = *realised;
+  out.fees = *fees;
+  out.funding = *funding;
+  out.raw = j;
+  return out;
+}
+
+Result<RunRow> parse_run_row(const nlohmann::json& j) {
+  if (!j.is_object()) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "run row must be a json object"));
+  }
+  auto start_wall = json_u64_field(j, "startWall");
+  auto end_wall = json_opt_u64(j, "endWall");
+  auto start_t = json_u64_field(j, "startT");
+  auto end_t = json_opt_u64(j, "endT");
+  if (!start_wall || !end_wall || !start_t || !end_t) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "malformed fields in RunRow"));
+  }
+  RunRow out;
+  out.run_id = json_string_or_empty(j, "runId");
+  out.status = json_string_or_empty(j, "status");
+  out.start_wall = *start_wall;
+  out.end_wall = *end_wall;
+  out.start_t = *start_t;
+  out.end_t = *end_t;
   out.raw = j;
   return out;
 }
@@ -833,7 +877,7 @@ Result<HttpResponse> RestClient::perform_request(std::string_view method,
     req.push_back(':');
     req.append(std::to_string(port_));
   }
-  req.append("\r\nAccept: application/json\r\nUser-Agent: xynthex-cpp/0.3.0\r\nConnection: close\r\n");
+  req.append("\r\nAccept: application/json\r\nUser-Agent: xynthex-cpp/0.4.0\r\nConnection: close\r\n");
   if (require_auth) {
     req.append("Authorization: Bearer ");
     req.append(bearer_token_);
@@ -972,6 +1016,48 @@ Result<RunAnswer> RestClient::run() const {
   return ans;
 }
 
+Result<RunsAnswer> RestClient::runs(std::optional<uint64_t> before,
+                                    std::optional<uint32_t> limit) const {
+  std::string path = "/api/v1/runs";
+  auto append_param = [&](std::string_view k, const std::string& v) {
+    path.push_back(path.find('?') == std::string::npos ? '?' : '&');
+    path.append(k);
+    path.push_back('=');
+    path.append(v);
+  };
+  if (before.has_value()) {
+    append_param("before", std::to_string(*before));
+  }
+  if (limit.has_value()) {
+    append_param("limit", std::to_string(*limit));
+  }
+  auto j = get_json(path, true);
+  if (!j) {
+    return std::unexpected(j.error());
+  }
+  if (!j->is_object()) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "runs must be a json object"));
+  }
+  auto next = json_opt_u64(*j, "next");
+  if (!next) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "malformed next field in runs"));
+  }
+  RunsAnswer ans;
+  ans.next = *next;
+  if (const auto it = j->find("runs"); it != j->end() && it->is_array()) {
+    ans.runs.reserve(it->size());
+    for (const auto& elem : *it) {
+      auto row = parse_run_row(elem);
+      if (!row) {
+        return std::unexpected(row.error());
+      }
+      ans.runs.push_back(std::move(*row));
+    }
+  }
+  ans.raw = std::move(*j);
+  return ans;
+}
+
 Result<InstrumentsAnswer> RestClient::instruments(
     std::optional<std::string_view> status_filter) const {
   std::string path = "/api/v1/instruments";
@@ -993,6 +1079,7 @@ Result<InstrumentsAnswer> RestClient::instruments(
     return std::unexpected(Error::make(ErrorCode::ParseError, "malformed sequence in instruments"));
   }
   InstrumentsAnswer ans;
+  ans.run_id = json_opt_string(*j, "runId");
   ans.def_seq = *def_seq;
   ans.feed_seq = *feed_seq;
   ans.release_t = *release_t;
@@ -1177,11 +1264,16 @@ Result<OrdersAnswer> RestClient::orders() const {
 Result<OrderAnswer> RestClient::place_order(const NewOrderBody& body) const {
   nlohmann::json payload = {
       {"clOrdId", std::to_string(body.cl_ord_id)},
-      {"instrument", body.instrument},
       {"side", side_to_ws(body.side)},
       {"qty", std::to_string(body.qty)},
       {"ordType", ord_type_to_ws(body.ord_type)},
   };
+  if (body.instrument.has_value()) {
+    payload["instrument"] = *body.instrument;
+  }
+  if (body.symbol.has_value()) {
+    payload["symbol"] = *body.symbol;
+  }
   if (body.price.has_value()) {
     payload["price"] = body.price->to_string();
   }
@@ -1321,9 +1413,10 @@ Result<OrderAnswer> RestClient::cancel_trigger(uint64_t cl_ord_id) const {
 
 Result<FillsAnswer> RestClient::fills(std::optional<uint64_t> from,
                                       std::optional<uint32_t> limit,
-                                      std::optional<bool> adl) const {
+                                      std::optional<bool> adl,
+                                      std::optional<std::string_view> run_id) const {
   std::string path = "/api/v1/fills";
-  auto append_param = [&](std::string_view k, const std::string& v) {
+  auto append_param = [&](std::string_view k, std::string_view v) {
     path.push_back(path.find('?') == std::string::npos ? '?' : '&');
     path.append(k);
     path.push_back('=');
@@ -1337,6 +1430,9 @@ Result<FillsAnswer> RestClient::fills(std::optional<uint64_t> from,
   }
   if (adl.has_value()) {
     append_param("adl", *adl ? "true" : "false");
+  }
+  if (run_id.has_value()) {
+    append_param("runId", url_encode(*run_id));
   }
   auto j = get_json(path, true);
   if (!j) {
@@ -1352,6 +1448,7 @@ Result<FillsAnswer> RestClient::fills(std::optional<uint64_t> from,
     return std::unexpected(Error::make(ErrorCode::ParseError, "malformed numeric fields in fills"));
   }
   FillsAnswer ans;
+  ans.run_id = json_opt_string(*j, "runId");
   ans.fills = json_array_or_empty(*j, "fills");
   ans.through = *through;
   ans.latest = *latest;
@@ -1418,6 +1515,13 @@ Result<AccountAnswer> RestClient::account() const {
       }
       ans.settled.push_back(std::move(*row));
     }
+  }
+  if (const auto it = j->find("previousRun"); it != j->end() && !it->is_null()) {
+    auto prev = parse_account_previous_run(*it);
+    if (!prev) {
+      return std::unexpected(prev.error());
+    }
+    ans.previous_run = std::move(*prev);
   }
   ans.raw = std::move(*j);
   return ans;
