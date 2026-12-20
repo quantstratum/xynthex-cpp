@@ -224,5 +224,46 @@ int main() {
           !j3.contains("side") && !j3.contains("triggers"));
   }
 
+  // 5. v1.2.20: openSession takeover flag (omitted when false, true when set) + sessionClosed takenOver
+  {
+    auto mock = std::make_unique<MockStream>();
+    auto* raw_mock = mock.get();
+
+    const std::string closed_json =
+        R"({"type":"sessionClosed","session":7,"closeReason":"takenOver"})";
+    raw_mock->push_rx(encode_ws_frame(
+        WsOpcode::Text,
+        std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(closed_json.data()),
+                                 closed_json.size()),
+        false));
+
+    auto ws = WsClient::from_stream(std::move(mock));
+
+    CHECK(ws.open_session(10U, CancelOnDisconnect::On, false).has_value());
+    CHECK(ws.open_session(11U, CancelOnDisconnect::Off, true).has_value());
+
+    auto closed = ws.read_server_frame();
+    CHECK(closed.has_value());
+    CHECK(closed->kind == WsServerFrameKind::SessionClosed);
+    CHECK(closed->type == "sessionClosed");
+    CHECK(closed->payload["session"] == 7);
+    CHECK(closed->payload["closeReason"] == "takenOver");
+
+    MockStream verifier;
+    verifier.push_rx(raw_mock->tx_bytes());
+
+    auto f1 = read_ws_frame(verifier);
+    CHECK(f1.has_value());
+    auto j1 = nlohmann::json::parse(f1->payload);
+    CHECK(j1["type"] == "openSession" && j1["id"] == 10 && j1["cod"] == "on" &&
+          !j1.contains("takeover"));
+
+    auto f2 = read_ws_frame(verifier);
+    CHECK(f2.has_value());
+    auto j2 = nlohmann::json::parse(f2->payload);
+    CHECK(j2["type"] == "openSession" && j2["id"] == 11 && j2["cod"] == "off" &&
+          j2["takeover"] == true);
+  }
+
   return 0;
 }

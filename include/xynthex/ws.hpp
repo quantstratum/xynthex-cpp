@@ -180,8 +180,9 @@ class WsClient {
                                        std::span<const uint32_t> instruments = {});
   [[nodiscard]] Result<void> unsubscribe(uint32_t id, SubScope scope,
                                          std::span<const uint32_t> instruments = {});
-  [[nodiscard]] Result<void> open_session(uint32_t id,
-                                          CancelOnDisconnect cod = CancelOnDisconnect::AccountDefault);
+  [[nodiscard]] Result<void> open_session(
+      uint32_t id, CancelOnDisconnect cod = CancelOnDisconnect::AccountDefault,
+      bool takeover = false);
   [[nodiscard]] Result<void> close_session();
   [[nodiscard]] Result<void> new_order(const WsNewOrder& req);
   [[nodiscard]] Result<void> cancel_order(const WsCancelOrder& req);

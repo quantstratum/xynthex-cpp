@@ -428,12 +428,15 @@ Result<void> WsClient::unsubscribe(uint32_t id, SubScope scope,
   return send_json(req);
 }
 
-Result<void> WsClient::open_session(uint32_t id, CancelOnDisconnect cod) {
-  const nlohmann::json req = {
+Result<void> WsClient::open_session(uint32_t id, CancelOnDisconnect cod, bool takeover) {
+  nlohmann::json req = {
       {"type", "openSession"},
       {"id", id},
       {"cod", cod_to_ws(cod)},
   };
+  if (takeover) {
+    req["takeover"] = true;
+  }
   return send_json(req);
 }
 
