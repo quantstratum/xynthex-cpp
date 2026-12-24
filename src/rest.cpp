@@ -399,6 +399,24 @@ std::string build_candle_query_string(const CandleQuery& q) {
   return qs;
 }
 
+Result<ClosedTotals> parse_closed_totals(const nlohmann::json& j) {
+  if (!j.is_object()) {
+    return std::unexpected(
+        Error::make(ErrorCode::ParseError, "closed totals must be a json object"));
+  }
+  auto realised = json_i128_field(j, "realised");
+  auto fees = json_i128_field(j, "fees");
+  auto funding = json_i128_field(j, "funding");
+  if (!realised || !fees || !funding) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "malformed fields in ClosedTotals"));
+  }
+  ClosedTotals out;
+  out.realised = *realised;
+  out.fees = *fees;
+  out.funding = *funding;
+  return out;
+}
+
 Result<CollateralTotals> parse_collateral_totals(const nlohmann::json& j) {
   if (!j.is_object()) {
     return std::unexpected(
@@ -425,6 +443,13 @@ Result<CollateralTotals> parse_collateral_totals(const nlohmann::json& j) {
   out.collateral = *collateral;
   out.im = *im;
   out.mm = *mm;
+  if (const auto it = j.find("closed"); it != j.end() && !it->is_null()) {
+    auto closed = parse_closed_totals(*it);
+    if (!closed) {
+      return std::unexpected(closed.error());
+    }
+    out.closed = *closed;
+  }
   out.raw = j;
   return out;
 }
@@ -877,7 +902,7 @@ Result<HttpResponse> RestClient::perform_request(std::string_view method,
     req.push_back(':');
     req.append(std::to_string(port_));
   }
-  req.append("\r\nAccept: application/json\r\nUser-Agent: xynthex-cpp/0.5.0\r\nConnection: close\r\n");
+  req.append("\r\nAccept: application/json\r\nUser-Agent: xynthex-cpp/0.6.0\r\nConnection: close\r\n");
   if (require_auth) {
     req.append("Authorization: Bearer ");
     req.append(bearer_token_);

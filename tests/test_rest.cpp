@@ -321,7 +321,7 @@ int main() {
     CHECK(last_req.find("DELETE /api/v1/session HTTP/1.1\r\n") == 0U);
 
     // 7. v1.2.1 endpoints: account, positions, position, fills(..., adl), Error param/detail, User-Agent
-    CHECK(last_req.find("User-Agent: xynthex-cpp/0.5.0\r\n") != std::string::npos);
+    CHECK(last_req.find("User-Agent: xynthex-cpp/0.6.0\r\n") != std::string::npos);
 
     // GET /api/v1/fills with adl=true
     next_status = "200 OK";
@@ -498,6 +498,19 @@ int main() {
     CHECK(acc_prev->previous_run->realised == Int128::from_i64(150000LL));
     CHECK(acc_prev->previous_run->fees == Int128::from_i64(-4200LL));
     CHECK(acc_prev->previous_run->funding == Int128::from_i64(1250LL));
+
+    // 9. v1.2.37: CollateralTotals::closed (ClosedTotals)
+    next_status = "200 OK";
+    next_body =
+        R"({"seq":"610","t":"1700002600","positionCount":0,"collateral":{"seq":"610","t":"1700002600","cash":"1025000","xyz":"0","equity":"1025000","collateral":"1025000","im":"0","mm":"0","closed":{"realised":"32500","fees":"-1800","funding":"-450"}},"liquidation":null,"settled":[]})";
+    auto acc_closed = client.account();
+    CHECK(acc_closed.has_value());
+    CHECK(acc_closed->collateral.has_value());
+    CHECK(acc_closed->collateral->closed.has_value());
+    CHECK(acc_closed->collateral->closed->realised == Int128::from_i64(32500LL));
+    CHECK(acc_closed->collateral->closed->fees == Int128::from_i64(-1800LL));
+    CHECK(acc_closed->collateral->closed->funding == Int128::from_i64(-450LL));
+    CHECK(!acc->collateral->closed.has_value());
   }
 
   return 0;

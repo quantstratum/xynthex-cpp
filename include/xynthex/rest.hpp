@@ -207,7 +207,14 @@ struct SessionAnswer {
   nlohmann::json raw;
 };
 
-/// Account collateral totals snapshot (v1.2.1).
+/// Realised PnL, fees, and funding accumulated from closed positions in the current run (v1.2.37).
+struct ClosedTotals {
+  Int128 realised{};
+  Int128 fees{};
+  Int128 funding{};
+};
+
+/// Account collateral totals snapshot (v1.2.1; closed added in v1.2.37).
 struct CollateralTotals {
   uint64_t seq{0};
   uint64_t t{0};
@@ -217,6 +224,7 @@ struct CollateralTotals {
   Int128 collateral{};
   Int128 im{};
   Int128 mm{};
+  std::optional<ClosedTotals> closed;
   nlohmann::json raw;
 };
 
