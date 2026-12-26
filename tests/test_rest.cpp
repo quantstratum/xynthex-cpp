@@ -72,8 +72,8 @@ int main() {
           const std::string c1 = R"({"book":{"instrument":1,"instSeq":"42","bids":[)";
           const std::string c2 =
               R"({"price":"10050","qty":"10"}],"asks":[["10055","5"]]},"feedSeq":"99","releaseT":"1000"})";
-          char h1[16];
-          char h2[16];
+          char h1[32];
+          char h2[32];
           std::snprintf(h1, sizeof(h1), "%zx\r\n", c1.size());
           std::snprintf(h2, sizeof(h2), "%zx\r\n", c2.size());
           const std::string resp =
@@ -333,7 +333,7 @@ int main() {
     CHECK(last_req.find("DELETE /api/v1/session HTTP/1.1\r\n") == 0U);
 
     // 7. v1.2.1 endpoints: account, positions, position, fills(..., adl), Error param/detail, User-Agent
-    CHECK(last_req.find("User-Agent: xynthex-cpp/0.8.2\r\n") != std::string::npos);
+    CHECK(last_req.find("User-Agent: xynthex-cpp/0.8.3\r\n") != std::string::npos);
 
     // GET /api/v1/fills with adl=true
     next_status = "200 OK";

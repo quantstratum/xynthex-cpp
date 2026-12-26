@@ -103,8 +103,8 @@ struct InstrumentDefinition {
   uint64_t listing_time{0};
   std::string strike;
   std::string put_call;
-  std::string status;
-  nlohmann::json raw;
+  std::string status{};
+  nlohmann::json raw{};
 };
 
 struct InstrumentsAnswer {
@@ -148,8 +148,8 @@ struct OpenOrder {
   Uint128 price{};
   uint64_t leaves{0};
   uint64_t cum_qty{0};
-  std::string status;
-  nlohmann::json raw;
+  std::string status{};
+  nlohmann::json raw{};
 };
 
 /// Response from `GET /api/v1/orders`.
@@ -349,13 +349,13 @@ struct PositionAnswer {
 /// Request body for `POST /api/v1/orders`.
 struct NewOrderBody {
   uint64_t cl_ord_id{0};
-  std::optional<uint32_t> instrument;
-  std::optional<std::string> symbol;
+  std::optional<uint32_t> instrument{};
+  std::optional<std::string> symbol{};
   Side side{Side::Buy};
   uint64_t qty{0};
   OrdType ord_type{OrdType::Limit};
-  std::optional<Uint128> price;
-  std::optional<TimeInForce> tif;
+  std::optional<Uint128> price{};
+  std::optional<TimeInForce> tif{};
   bool post_only{false};
   bool reduce_only{false};
 };

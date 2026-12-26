@@ -72,7 +72,7 @@ std::string format_fix_utc_now() {
   std::tm utc_tm{};
   (void)gmtime_r(&tt, &utc_tm);
 
-  char buf[32];
+  char buf[80];
   (void)std::snprintf(buf, sizeof(buf), "%04d%02d%02d-%02d:%02d:%02d.%03d",
                       utc_tm.tm_year + 1900, utc_tm.tm_mon + 1, utc_tm.tm_mday, utc_tm.tm_hour,
                       utc_tm.tm_min, utc_tm.tm_sec, static_cast<int>(ms.count()));

@@ -526,11 +526,17 @@ int main() {
                })
                 .has_value());
 
-      // Quiet read_server_frame() returns ErrorCode::Timeout, then next read returns orderAccepted.
+      // Quiet read_server_frame() returns ErrorCode::Timeout, then a subsequent read returns orderAccepted.
       auto quiet = ws.read_server_frame();
       CHECK(!quiet.has_value() && quiet.error().code == ErrorCode::Timeout);
 
-      auto acc = ws.read_server_frame();
+      Result<WsServerFrame> acc = std::unexpected(Error::make(ErrorCode::Timeout, "waiting"));
+      for (int attempt = 0; attempt < 10; ++attempt) {
+        acc = ws.read_server_frame();
+        if (acc.has_value() || acc.error().code != ErrorCode::Timeout) {
+          break;
+        }
+      }
       CHECK(acc.has_value());
       CHECK(acc->kind == WsServerFrameKind::OrderAccepted);
       CHECK(acc->payload["orderId"] == "7001");

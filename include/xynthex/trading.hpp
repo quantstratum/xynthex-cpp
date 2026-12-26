@@ -79,15 +79,15 @@ struct TpSlRequest {
   /// Signed position size in lots (> 0 for long, < 0 for short; must be non-zero).
   int64_t position_lots{0};
   /// Optional take-profit trigger level in ticks (> 0 when present).
-  std::optional<Uint128> tp_level;
+  std::optional<Uint128> tp_level{};
   /// Optional stop-loss trigger level in ticks (> 0 when present).
-  std::optional<Uint128> sl_level;
+  std::optional<Uint128> sl_level{};
   /// Trigger reference price source (defaults to `TriggerSource::Mark`).
   TriggerSource source{TriggerSource::Mark};
   /// Optional trigger lot quantity (defaults to `|position_lots|`; must be in `1..=|position_lots|`).
-  std::optional<uint64_t> qty;
+  std::optional<uint64_t> qty{};
   /// Optional instrument max order quantity validation.
-  std::optional<uint64_t> max_qty;
+  std::optional<uint64_t> max_qty{};
 };
 
 /// Pure deterministic planner for closing a single position at market.

@@ -5,12 +5,14 @@ CMAKE ?= cmake
 CTEST ?= ctest
 GENERATOR ?= Ninja
 
+WARNINGS_AS_ERRORS ?= OFF
+
 .PHONY: all configure build test clean pre-push
 
 all: build
 
 configure:
-	$(CMAKE) -S . -B $(BUILD_DIR) -G $(GENERATOR) -DCMAKE_BUILD_TYPE=Release
+	$(CMAKE) -S . -B $(BUILD_DIR) -G $(GENERATOR) -DCMAKE_BUILD_TYPE=Release -DXYNTHEX_WARNINGS_AS_ERRORS=$(WARNINGS_AS_ERRORS)
 
 build: configure
 	$(CMAKE) --build $(BUILD_DIR)
@@ -21,4 +23,5 @@ test: build
 clean:
 	rm -rf $(BUILD_DIR)
 
-pre-push: configure build test
+pre-push:
+	$(MAKE) WARNINGS_AS_ERRORS=ON test

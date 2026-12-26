@@ -149,29 +149,29 @@ struct FixMassCancelReport {
 /// Parameters for NewOrderSingle (35=D).
 struct FixNewOrderSingle {
   uint64_t cl_ord_id{0};
-  std::string symbol;                     // 55
-  std::optional<uint32_t> security_id;    // 48 (sets 22=8)
-  Side side{Side::Buy};                   // 54
-  uint64_t order_qty{0};                  // 38
-  char ord_type{'2'};                     // 40: 1=Mkt, 2=Lmt, 3=Stop, 4=StopLmt, J=MarketIfTouched
-  std::optional<std::string> price;       // 44
-  std::optional<std::string> stop_px;     // 99
-  std::optional<char> time_in_force;      // 59: 1=GTC, 3=IOC, 4=FOK
-  std::optional<std::string> exec_inst;   // 18: "6" (PostOnly), "E" (ReduceOnly), "6 E" (both)
-  std::optional<uint8_t> trigger_source;  // 20019: 1=Last, 2=Mark, 3=Index
-  std::optional<uint64_t> oco_group;      // 20021: OCO group id (absent/0 for none)
-  std::optional<std::string> account;     // 1
-  std::string transact_time;              // 60 (auto-filled UTC if empty)
+  std::string symbol{};                     // 55
+  std::optional<uint32_t> security_id{};    // 48 (sets 22=8)
+  Side side{Side::Buy};                     // 54
+  uint64_t order_qty{0};                    // 38
+  char ord_type{'2'};                       // 40: 1=Mkt, 2=Lmt, 3=Stop, 4=StopLmt, J=MarketIfTouched
+  std::optional<std::string> price{};       // 44
+  std::optional<std::string> stop_px{};     // 99
+  std::optional<char> time_in_force{};      // 59: 1=GTC, 3=IOC, 4=FOK
+  std::optional<std::string> exec_inst{};   // 18: "6" (PostOnly), "E" (ReduceOnly), "6 E" (both)
+  std::optional<uint8_t> trigger_source{};  // 20019: 1=Last, 2=Mark, 3=Index
+  std::optional<uint64_t> oco_group{};      // 20021: OCO group id (absent/0 for none)
+  std::optional<std::string> account{};     // 1
+  std::string transact_time{};              // 60 (auto-filled UTC if empty)
 };
 
 /// Parameters for OrderMassCancelRequest (35=q).
 struct FixMassCancelRequest {
   uint64_t cl_ord_id{0};                  // 11
   char request_type{'7'};                 // 530: '1' = instrument, '7' = all
-  std::string symbol;                     // 55 (conditional on 530=1)
-  std::optional<uint32_t> security_id;    // 48 (sets 22=8; conditional on 530=1)
-  std::optional<Side> side;               // 54: optional '1'/'2'
-  std::string transact_time;              // 60 (auto-filled UTC if empty)
+  std::string symbol{};                   // 55 (conditional on 530=1)
+  std::optional<uint32_t> security_id{};  // 48 (sets 22=8; conditional on 530=1)
+  std::optional<Side> side{};             // 54: optional '1'/'2'
+  std::string transact_time{};            // 60 (auto-filled UTC if empty)
 };
 
 /// Parameters for OrderCancelRequest (35=F).
@@ -179,27 +179,27 @@ struct FixCancelOrder {
   uint64_t cl_ord_id{0};                  // 11
   uint64_t orig_cl_ord_id{0};             // 41
   Side side{Side::Buy};                   // 54
-  std::optional<uint64_t> order_id;       // 37
-  std::optional<std::string> account;     // 1
-  std::string symbol;                     // 55
-  std::optional<uint32_t> security_id;    // 48 (sets 22=8)
-  std::optional<uint64_t> order_qty;      // 38
-  std::string transact_time;              // 60 (auto-filled UTC if empty)
+  std::optional<uint64_t> order_id{};     // 37
+  std::optional<std::string> account{};   // 1
+  std::string symbol{};                   // 55
+  std::optional<uint32_t> security_id{};  // 48 (sets 22=8)
+  std::optional<uint64_t> order_qty{};    // 38
+  std::string transact_time{};            // 60 (auto-filled UTC if empty)
 };
 
 /// Parameters for OrderCancelReplaceRequest (35=G).
 struct FixReplaceOrder {
   uint64_t cl_ord_id{0};                  // 11
   uint64_t orig_cl_ord_id{0};             // 41
-  std::string symbol;                     // 55
-  std::optional<uint32_t> security_id;    // 48 (sets 22=8)
+  std::string symbol{};                   // 55
+  std::optional<uint32_t> security_id{};  // 48 (sets 22=8)
   Side side{Side::Buy};                   // 54
   uint64_t order_qty{0};                  // 38
-  std::string price;                      // 44
-  std::optional<uint64_t> order_id;       // 37
-  std::optional<std::string> account;     // 1
-  std::optional<char> time_in_force;      // 59 (e.g. '1')
-  std::string transact_time;              // 60 (auto-filled UTC if empty)
+  std::string price{};                    // 44
+  std::optional<uint64_t> order_id{};     // 37
+  std::optional<std::string> account{};   // 1
+  std::optional<char> time_in_force{};    // 59 (e.g. '1')
+  std::string transact_time{};            // 60 (auto-filled UTC if empty)
 };
 
 /// Format current UTC timestamp as FIX SendingTime/TransactTime (`YYYYMMDD-HH:MM:SS.sss`).
