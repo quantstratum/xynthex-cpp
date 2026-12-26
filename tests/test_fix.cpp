@@ -2,11 +2,24 @@
 
 #include "mock_stream.hpp"
 #include "xynthex/fix.hpp"
+#include "xynthex/tls.hpp"
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <openssl/evp.h>
+#include <openssl/ssl.h>
+#include <openssl/x509.h>
 
 #include <array>
+#include <atomic>
+#include <chrono>
 #include "test_assert.hpp"
 #include <memory>
 #include <string>
+#include <thread>
 
 using namespace xynthex;
 using xynthex::test::MockStream;
@@ -285,6 +298,102 @@ int main() {
     auto m4 = reader.read_message();
     CHECK(m4.has_value() && m4->msg_type == "q" && m4->get(11U) == "5002" &&
           m4->get(530U) == "7" && !m4->get(55U).has_value() && !m4->get(54U).has_value());
+  }
+
+  // 6. Issue #9: real TlsStream + FixClient read timeout returns ErrorCode::Timeout and stays usable;
+  //    a closed connection returns a different error code (ConnectionClosed).
+  {
+    // Create an ephemeral in-memory P-256 self-signed cert for loopback TLS.
+    EVP_PKEY* pkey = EVP_EC_gen("P-256");
+    CHECK(pkey != nullptr);
+    X509* cert = X509_new();
+    CHECK(cert != nullptr);
+    CHECK(X509_set_version(cert, 2L) == 1);
+    CHECK(ASN1_INTEGER_set(X509_get_serialNumber(cert), 1L) == 1);
+    CHECK(X509_gmtime_adj(X509_getm_notBefore(cert), 0L) != nullptr);
+    CHECK(X509_gmtime_adj(X509_getm_notAfter(cert), 3600L) != nullptr);
+    CHECK(X509_set_pubkey(cert, pkey) == 1);
+    X509_NAME* name = X509_get_subject_name(cert);
+    CHECK(X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
+                                     reinterpret_cast<const unsigned char*>("127.0.0.1"), -1, -1,
+                                     0) == 1);
+    CHECK(X509_set_issuer_name(cert, name) == 1);
+    CHECK(X509_sign(cert, pkey, EVP_sha256()) > 0);
+
+    SSL_CTX* srv_ctx = SSL_CTX_new(TLS_server_method());
+    CHECK(srv_ctx != nullptr);
+    CHECK(SSL_CTX_use_certificate(srv_ctx, cert) == 1);
+    CHECK(SSL_CTX_use_PrivateKey(srv_ctx, pkey) == 1);
+
+    const int listen_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(listen_fd >= 0);
+    const int reuse = 1;
+    (void)::setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    CHECK(::bind(listen_fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+    CHECK(::listen(listen_fd, 1) == 0);
+    socklen_t addr_len = sizeof(addr);
+    CHECK(::getsockname(listen_fd, reinterpret_cast<sockaddr*>(&addr), &addr_len) == 0);
+    const uint16_t port = ntohs(addr.sin_port);
+
+    const std::string hb_wire =
+        encode_fix_message("0", 1ULL, "XYNTHEX", "ACC77", "20261226-00:00:00.000", {});
+    std::atomic<bool> send_now{false};
+    std::atomic<bool> close_now{false};
+
+    std::thread server([&]() {
+      const int cfd = ::accept(listen_fd, nullptr, nullptr);
+      if (cfd < 0) return;
+      SSL* ssl = SSL_new(srv_ctx);
+      SSL_set_fd(ssl, cfd);
+      if (SSL_accept(ssl) == 1) {
+        while (!send_now.load(std::memory_order_acquire)) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        (void)SSL_write(ssl, hb_wire.data(), static_cast<int>(hb_wire.size()));
+        while (!close_now.load(std::memory_order_acquire)) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        (void)SSL_shutdown(ssl);
+      }
+      SSL_free(ssl);
+      (void)::close(cfd);
+    });
+
+    TlsConfig cfg;
+    cfg.verify_peer = false;
+    cfg.timeout_ms = 120U;
+    auto fix = FixClient::connect("127.0.0.1", port, 77U, cfg);
+    CHECK(fix.has_value());
+
+    // 1. Quiet session: read_message() returns ErrorCode::Timeout (NOT TlsError).
+    auto quiet = fix->read_message();
+    CHECK(!quiet.has_value());
+    CHECK(quiet.error().code == ErrorCode::Timeout);
+
+    // 2. Session is still alive: server sends Heartbeat, next read_message() returns it intact.
+    send_now.store(true, std::memory_order_release);
+    auto hb = fix->read_message();
+    CHECK(hb.has_value());
+    CHECK(hb->kind == FixMsgKind::Heartbeat);
+    CHECK(hb->seq_num == 1ULL);
+
+    // 3. Peer closes connection: read_message() returns ConnectionClosed (NOT Timeout).
+    close_now.store(true, std::memory_order_release);
+    auto eof = fix->read_message();
+    CHECK(!eof.has_value());
+    CHECK(eof.error().code != ErrorCode::Timeout);
+    CHECK(eof.error().code == ErrorCode::ConnectionClosed);
+
+    fix->close();
+    server.join();
+    (void)::close(listen_fd);
+    SSL_CTX_free(srv_ctx);
+    X509_free(cert);
+    EVP_PKEY_free(pkey);
   }
 
   return 0;

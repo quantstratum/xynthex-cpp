@@ -297,5 +297,159 @@ int main() {
     CHECK(tx.size() > beat.size() && std::equal(beat.rbegin(), beat.rend(), tx.rbegin()));
   }
 
+  // 6. Issue #8: FIXP NegotiationReject and EstablishmentReject code names and step reporting
+  {
+    CHECK(fixp_negotiation_reject_name(0U) == "Credentials");
+    CHECK(fixp_negotiation_reject_name(1U) == "FlowTypeNotSupported");
+    CHECK(fixp_negotiation_reject_name(2U) == "DuplicateId");
+    CHECK(fixp_negotiation_reject_name(3U) == "Unspecified");
+    CHECK(fixp_negotiation_reject_name(99U) == "99");
+
+    CHECK(fixp_establishment_reject_name(0U) == "Unnegotiated");
+    CHECK(fixp_establishment_reject_name(1U) == "AlreadyEstablished");
+    CHECK(fixp_establishment_reject_name(2U) == "SessionBlocked");
+    CHECK(fixp_establishment_reject_name(3U) == "KeepaliveInterval");
+    CHECK(fixp_establishment_reject_name(4U) == "Credentials");
+    CHECK(fixp_establishment_reject_name(5U) == "Unspecified");
+    CHECK(fixp_establishment_reject_name(42U) == "42");
+
+    // 6a. NegotiationReject code 0 (Credentials) with empty reason text
+    {
+      auto mock = std::make_unique<MockStream>();
+      auto neg_rej = make_sbe(25U, 3U, kFixpSchemaId, kFixpVersion);
+      neg_rej[8U + 24U] = 0U;  // Credentials
+      neg_rej.push_back(0U);
+      neg_rej.push_back(0U);  // empty reason
+      mock->push_rx(encode_sofh_frame(neg_rej));
+
+      auto oe = SbeOeClient::from_stream(std::move(mock));
+      auto res = oe.handshake(77U, "bad_token");
+      CHECK(!res.has_value());
+      CHECK(res.error().code == ErrorCode::AuthRejected);
+      CHECK(res.error().detail_code == 0U);
+      CHECK(res.error().message.find("Negotiate") != std::string::npos);
+      CHECK(res.error().message.find("Credentials") != std::string::npos);
+      CHECK(res.error().message.find("0") != std::string::npos);
+    }
+
+    // 6b. EstablishmentReject code 0 (Unnegotiated) with reason text
+    {
+      auto mock = std::make_unique<MockStream>();
+      auto neg_resp = make_sbe(25U, 2U, kFixpSchemaId, kFixpVersion);
+      neg_resp[8U + 24U] = 1U;
+      neg_resp.push_back(0U);
+      neg_resp.push_back(0U);
+      mock->push_rx(encode_sofh_frame(neg_resp));
+
+      auto est_rej = make_sbe(25U, 7U, kFixpSchemaId, kFixpVersion);
+      est_rej[8U + 24U] = 0U;  // Unnegotiated
+      const std::string why = "must negotiate first";
+      est_rej.push_back(static_cast<uint8_t>(why.size()));
+      est_rej.push_back(0U);
+      est_rej.insert(est_rej.end(), why.begin(), why.end());
+      mock->push_rx(encode_sofh_frame(est_rej));
+
+      auto oe = SbeOeClient::from_stream(std::move(mock));
+      auto res = oe.handshake(77U, "oe_token");
+      CHECK(!res.has_value());
+      CHECK(res.error().code == ErrorCode::AuthRejected);
+      CHECK(res.error().detail_code == 0U);
+      CHECK(res.error().message.find("Establish") != std::string::npos);
+      CHECK(res.error().message.find("Unnegotiated") != std::string::npos);
+      CHECK(res.error().message.find("0") != std::string::npos);
+      CHECK(res.error().message.find(why) != std::string::npos);
+    }
+
+    // 6c. Unknown NegotiationReject code (99) shown as number
+    {
+      auto mock = std::make_unique<MockStream>();
+      auto neg_rej = make_sbe(25U, 3U, kFixpSchemaId, kFixpVersion);
+      neg_rej[8U + 24U] = 99U;
+      neg_rej.push_back(0U);
+      neg_rej.push_back(0U);
+      mock->push_rx(encode_sofh_frame(neg_rej));
+
+      auto oe = SbeOeClient::from_stream(std::move(mock));
+      auto res = oe.handshake(77U, "bad_token");
+      CHECK(!res.has_value());
+      CHECK(res.error().code == ErrorCode::AuthRejected);
+      CHECK(res.error().detail_code == 99U);
+      CHECK(res.error().message.find("Negotiate") != std::string::npos);
+      CHECK(res.error().message.find("99") != std::string::npos);
+    }
+  }
+
+  // 7. Issue #9: SBE-OE and SBE-MD propagate ErrorCode::Timeout and stay usable across partial reads
+  {
+    class TimeoutOnceStream final : public ByteStream {
+     public:
+      explicit TimeoutOnceStream(std::vector<uint8_t> data, size_t split_at)
+          : data_(std::move(data)), split_at_(split_at) {}
+
+      Result<void> read_exact(std::span<uint8_t> buf) override {
+        size_t off = 0;
+        while (off < buf.size()) {
+          auto n = read_some(buf.subspan(off));
+          if (!n) return std::unexpected(n.error());
+          if (*n == 0U) {
+            return std::unexpected(Error::make(ErrorCode::ConnectionClosed, "eof"));
+          }
+          off += *n;
+        }
+        return {};
+      }
+
+      Result<size_t> read_some(std::span<uint8_t> buf) override {
+        if (!timed_out_ && pos_ == split_at_) {
+          timed_out_ = true;
+          return std::unexpected(Error::make(ErrorCode::Timeout, "simulated read timeout"));
+        }
+        if (pos_ >= data_.size()) {
+          return 0U;
+        }
+        size_t limit = (!timed_out_ && pos_ < split_at_) ? split_at_ : data_.size();
+        const size_t n = std::min(buf.size(), limit - pos_);
+        std::copy_n(data_.begin() + static_cast<std::ptrdiff_t>(pos_), n, buf.begin());
+        pos_ += n;
+        return n;
+      }
+
+      Result<void> write_all(std::span<const uint8_t>) override { return {}; }
+      void close() noexcept override {}
+
+     private:
+      std::vector<uint8_t> data_;
+      size_t split_at_{0};
+      size_t pos_{0};
+      bool timed_out_{false};
+    };
+
+    // SBE-OE: timeout mid-frame (after 3 bytes of SOFH header), then recover intact, then EOF -> ConnectionClosed
+    const auto seq_frame = encode_sofh_frame(encode_fixp_sequence(FixpSequence{77ULL}));
+    auto oe = SbeOeClient::from_stream(std::make_unique<TimeoutOnceStream>(seq_frame, 3U));
+    auto r1 = oe.read_message();
+    CHECK(!r1.has_value() && r1.error().code == ErrorCode::Timeout);
+    auto r2 = oe.read_message();
+    CHECK(r2.has_value());
+    auto* fixp = std::get_if<FixpMessage>(&*r2);
+    CHECK(fixp != nullptr && std::holds_alternative<FixpSequence>(*fixp));
+    CHECK(std::get<FixpSequence>(*fixp).next_seq_no == 77ULL);
+    auto r3 = oe.read_message();
+    CHECK(!r3.has_value() && r3.error().code == ErrorCode::ConnectionClosed);
+
+    // SBE-MD: timeout before frame, then recover intact, then EOF -> ConnectionClosed
+    auto hb = make_sbe(16U, 21U, kXynthexSchemaId, kXynthexVersion);
+    put_u64(hb, 8U + 0U, 123ULL);
+    const auto md_frame = encode_le4_frame(hb);
+    auto md = SbeMdClient::from_stream(std::make_unique<TimeoutOnceStream>(md_frame, 0U));
+    auto m1 = md.read_message();
+    CHECK(!m1.has_value() && m1.error().code == ErrorCode::Timeout);
+    auto m2 = md.read_message();
+    CHECK(m2.has_value() && std::holds_alternative<SbeHeartbeat>(*m2));
+    CHECK(std::get<SbeHeartbeat>(*m2).feed_seq == 123ULL);
+    auto m3 = md.read_message();
+    CHECK(!m3.has_value() && m3.error().code == ErrorCode::ConnectionClosed);
+  }
+
   return 0;
 }

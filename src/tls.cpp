@@ -68,6 +68,7 @@ void set_socket_timeout(int fd, uint32_t timeout_ms) noexcept {
 
 struct TlsStream::Impl {
   int fd{-1};
+  uint32_t timeout_ms{0};
   std::unique_ptr<SSL_CTX, SslCtxDeleter> ctx;
   std::unique_ptr<SSL, SslDeleter> ssl;
 
@@ -103,6 +104,18 @@ void TlsStream::close() noexcept {
   }
 }
 
+int TlsStream::poll_fd() const noexcept {
+  return is_open() ? impl_->fd : -1;
+}
+
+bool TlsStream::has_pending_read() const noexcept {
+  return is_open() && SSL_pending(impl_->ssl.get()) > 0;
+}
+
+uint32_t TlsStream::read_timeout_ms() const noexcept {
+  return impl_ != nullptr ? impl_->timeout_ms : 0U;
+}
+
 Result<std::unique_ptr<TlsStream>> TlsStream::connect(std::string_view host, uint16_t port,
                                                       const TlsConfig& config) {
   if (host.empty() || port == 0U) {
@@ -132,6 +145,10 @@ Result<std::unique_ptr<TlsStream>> TlsStream::connect(std::string_view host, uin
       continue;
     }
     set_socket_timeout(fd, config.timeout_ms);
+#ifdef SO_NOSIGPIPE
+    const int one = 1;
+    (void)::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
     if (::connect(fd, cur->ai_addr, cur->ai_addrlen) == 0) {
       sock_fd = fd;
       break;
@@ -146,6 +163,7 @@ Result<std::unique_ptr<TlsStream>> TlsStream::connect(std::string_view host, uin
 
   auto impl = std::make_unique<Impl>();
   impl->fd = sock_fd;
+  impl->timeout_ms = config.timeout_ms;
 
   impl->ctx.reset(SSL_CTX_new(TLS_client_method()));
   if (impl->ctx == nullptr) {
@@ -209,15 +227,35 @@ Result<size_t> TlsStream::read_some(std::span<uint8_t> buf) {
   if (buf.empty()) {
     return 0U;
   }
+  ERR_clear_error();
+  errno = 0;
   const int chunk = static_cast<int>(
       std::min<size_t>(buf.size(), static_cast<size_t>(std::numeric_limits<int>::max())));
   const int rc = SSL_read(impl_->ssl.get(), buf.data(), chunk);
   if (rc > 0) {
     return static_cast<size_t>(rc);
   }
+  const int saved_errno = errno;
   const int err = SSL_get_error(impl_->ssl.get(), rc);
   if (err == SSL_ERROR_ZERO_RETURN) {
     return 0U;
+  }
+  if (err == SSL_ERROR_WANT_READ ||
+      (err == SSL_ERROR_SYSCALL &&
+       (saved_errno == EAGAIN || saved_errno == EWOULDBLOCK || saved_errno == ETIMEDOUT))) {
+    return std::unexpected(Error::make(ErrorCode::Timeout, "tls read timed out"));
+  }
+  if (err == SSL_ERROR_SYSCALL && saved_errno == 0) {
+    return std::unexpected(
+        Error::make(ErrorCode::ConnectionClosed, "tls peer closed connection unexpectedly"));
+  }
+  if (err == SSL_ERROR_SYSCALL) {
+    if (saved_errno == ECONNRESET || saved_errno == EPIPE) {
+      return std::unexpected(Error::make(
+          ErrorCode::ConnectionClosed, "tls read failed: " + std::string(std::strerror(saved_errno))));
+    }
+    return std::unexpected(Error::make(
+        ErrorCode::IoError, "tls read failed: " + std::string(std::strerror(saved_errno))));
   }
   return std::unexpected(Error::make(ErrorCode::TlsError, "tls read failed: " + openssl_last_error()));
 }
@@ -244,10 +282,29 @@ Result<void> TlsStream::write_all(std::span<const uint8_t> buf) {
   }
   size_t offset = 0;
   while (offset < buf.size()) {
+    ERR_clear_error();
+    errno = 0;
     const int chunk = static_cast<int>(std::min<size_t>(
         buf.size() - offset, static_cast<size_t>(std::numeric_limits<int>::max())));
     const int rc = SSL_write(impl_->ssl.get(), buf.data() + offset, chunk);
     if (rc <= 0) {
+      const int saved_errno = errno;
+      const int err = SSL_get_error(impl_->ssl.get(), rc);
+      if (err == SSL_ERROR_WANT_WRITE ||
+          (err == SSL_ERROR_SYSCALL &&
+           (saved_errno == EAGAIN || saved_errno == EWOULDBLOCK || saved_errno == ETIMEDOUT))) {
+        return std::unexpected(Error::make(ErrorCode::Timeout, "tls write timed out"));
+      }
+      if (err == SSL_ERROR_ZERO_RETURN ||
+          (err == SSL_ERROR_SYSCALL &&
+           (saved_errno == 0 || saved_errno == EPIPE || saved_errno == ECONNRESET))) {
+        return std::unexpected(
+            Error::make(ErrorCode::ConnectionClosed, "tls write failed: connection closed"));
+      }
+      if (err == SSL_ERROR_SYSCALL) {
+        return std::unexpected(Error::make(
+            ErrorCode::IoError, "tls write failed: " + std::string(std::strerror(saved_errno))));
+      }
       return std::unexpected(
           Error::make(ErrorCode::TlsError, "tls write failed: " + openssl_last_error()));
     }

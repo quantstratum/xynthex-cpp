@@ -152,7 +152,7 @@ void test_public_endpoints() {
   CHECK(h.has_value());
   CHECK(h->status == "ok");
   CHECK(srv.requests[0].starts_with("GET /auth/health HTTP/1.1\r\n"));
-  CHECK(srv.requests[0].find("User-Agent: xynthex-cpp/0.8.0\r\n") != std::string::npos);
+  CHECK(srv.requests[0].find("User-Agent: xynthex-cpp/0.8.1\r\n") != std::string::npos);
   CHECK(srv.requests[0].find("Authorization:") == std::string::npos);
   CHECK(srv.requests[0].find("Cookie:") == std::string::npos);
 

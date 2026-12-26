@@ -158,12 +158,25 @@ struct WsServerFrame {
   WsServerFrameKind kind{WsServerFrameKind::Unknown};
   std::string type;
   nlohmann::json payload;
+  /// Optional request identifier echoed on server error frames (Xynthex 1.2.62+).
+  std::optional<std::string> req_id;
+  /// Optional client order identifier echoed on server error frames (Xynthex 1.2.62+).
+  std::optional<std::string> cl_ord_id;
 };
 
 /// RFC 6455 WebSocket + Xynthex JSON client over TLS (or injectable ByteStream).
+/// When backed by a pollable socket (such as TlsStream), WsClient runs a background
+/// reader thread that answers server Ping frames automatically, queues incoming server
+/// messages for read_server_frame(), and marks the connection closed on Close or EOF.
 class WsClient {
  public:
   static constexpr size_t kMaxClientFrameBytes = 65536U;
+
+  ~WsClient();
+  WsClient(const WsClient&) = delete;
+  WsClient& operator=(const WsClient&) = delete;
+  WsClient(WsClient&& other) noexcept;
+  WsClient& operator=(WsClient&& other) noexcept;
 
   /// Connect over TLS and perform RFC 6455 WebSocket upgrade handshake.
   [[nodiscard]] static Result<WsClient> connect(std::string_view host, uint16_t port = 443,
@@ -212,9 +225,10 @@ class WsClient {
   void close() noexcept;
 
  private:
-  explicit WsClient(std::unique_ptr<ByteStream> stream) noexcept;
+  struct Impl;
+  explicit WsClient(std::unique_ptr<ByteStream> stream);
 
-  std::unique_ptr<ByteStream> stream_;
+  std::unique_ptr<Impl> impl_;
 };
 
 }  // namespace xynthex
