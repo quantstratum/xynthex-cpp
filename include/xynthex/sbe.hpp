@@ -721,20 +721,28 @@ class SbeOeClient {
   [[nodiscard]] Result<void> cancel_trigger(uint64_t cl_ord_id);
   [[nodiscard]] Result<void> mass_cancel(const SbeMassCancel& req);
   [[nodiscard]] Result<void> send_sequence(uint64_t next_seq_no);
+  /// Keep the session alive while it sends nothing else: FIXP Sequence (8) with the next
+  /// sequence number on an idempotent flow (the default), UnsequencedHeartbeat (10) on an
+  /// unsequenced one. The venue ends a sequenced session that sends the unsequenced heartbeat.
   [[nodiscard]] Result<void> send_heartbeat();
   [[nodiscard]] Result<void> terminate(uint8_t code = 0, std::string_view reason = {});
 
   [[nodiscard]] Result<SbeOeMessage> read_message();
   [[nodiscard]] SessionUuid session_id() const noexcept { return session_id_; }
+  /// FIXP sequence number of the next application message.
+  [[nodiscard]] uint64_t next_seq_no() const noexcept { return next_seq_no_; }
 
   void close() noexcept;
 
  private:
   explicit SbeOeClient(std::unique_ptr<ByteStream> stream) noexcept;
+  [[nodiscard]] Result<void> send_app(std::span<const uint8_t> sbe_payload);
   [[nodiscard]] Result<void> send_raw(std::span<const uint8_t> sbe_payload);
 
   std::unique_ptr<ByteStream> stream_;
   SessionUuid session_id_{};
+  FixpFlowType flow_{FixpFlowType::Idempotent};
+  uint64_t next_seq_no_{1ULL};
 };
 
 }  // namespace xynthex

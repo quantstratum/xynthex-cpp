@@ -281,12 +281,20 @@ int main() {
     put_u64(est_ack, 8U + 28U, 1ULL);    // nextSeqNo
     mock->push_rx(encode_sofh_frame(est_ack));
 
+    const MockStream* wire = mock.get();
     auto oe = SbeOeClient::from_stream(std::move(mock));
     auto res = oe.handshake(77U, "oe_token", CancelOnDisconnect::On, 30000U);
     CHECK(res.has_value());
     CHECK(res->keepalive_interval == 30000U);
     CHECK(res->next_seq_no == 1ULL);
     CHECK(oe.mass_cancel({MassCancelScope::All, 0U, MassCancelSide::Both, true}).has_value());
+
+    // The keepalive on the default idempotent flow is Sequence (8) with the next number.
+    CHECK(oe.next_seq_no() == 2ULL);
+    CHECK(oe.send_heartbeat().has_value());
+    const auto beat = encode_sofh_frame(encode_fixp_sequence(FixpSequence{2ULL}));
+    const auto& tx = wire->tx_bytes();
+    CHECK(tx.size() > beat.size() && std::equal(beat.rbegin(), beat.rend(), tx.rbegin()));
   }
 
   return 0;

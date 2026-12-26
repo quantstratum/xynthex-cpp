@@ -1285,6 +1285,9 @@ Result<FixpEstablishmentAck> SbeOeClient::handshake(uint32_t account_id, std::st
     return std::unexpected(Error::make(ErrorCode::ProtocolError, "unexpected FIXP negotiate reply"));
   }
 
+  flow_ = flow;
+  next_seq_no_ = 1ULL;
+
   // 2. Establish
   const auto est =
       encode_fixp_establish(FixpEstablish{session_id_, now_ns(), keepalive_ms, 1ULL, creds});
@@ -1306,32 +1309,38 @@ Result<FixpEstablishmentAck> SbeOeClient::handshake(uint32_t account_id, std::st
   return std::unexpected(Error::make(ErrorCode::ProtocolError, "unexpected FIXP establish reply"));
 }
 
+Result<void> SbeOeClient::send_app(std::span<const uint8_t> sbe_payload) {
+  auto sent = send_raw(sbe_payload);
+  if (sent) ++next_seq_no_;
+  return sent;
+}
+
 Result<void> SbeOeClient::new_order(const SbeNewOrder& req) {
-  return send_raw(encode_sbe_new_order(req));
+  return send_app(encode_sbe_new_order(req));
 }
 
 Result<void> SbeOeClient::cancel_order(const SbeCancelOrder& req) {
-  return send_raw(encode_sbe_cancel_order(req));
+  return send_app(encode_sbe_cancel_order(req));
 }
 
 Result<void> SbeOeClient::replace_order(const SbeReplaceOrder& req) {
-  return send_raw(encode_sbe_replace_order(req));
+  return send_app(encode_sbe_replace_order(req));
 }
 
 Result<void> SbeOeClient::report_replay_request(uint64_t from) {
-  return send_raw(encode_sbe_report_replay_request(from));
+  return send_app(encode_sbe_report_replay_request(from));
 }
 
 Result<void> SbeOeClient::place_trigger(const SbePlaceTrigger& req) {
-  return send_raw(encode_sbe_place_trigger(req));
+  return send_app(encode_sbe_place_trigger(req));
 }
 
 Result<void> SbeOeClient::cancel_trigger(uint64_t cl_ord_id) {
-  return send_raw(encode_sbe_cancel_trigger(cl_ord_id));
+  return send_app(encode_sbe_cancel_trigger(cl_ord_id));
 }
 
 Result<void> SbeOeClient::mass_cancel(const SbeMassCancel& req) {
-  return send_raw(encode_sbe_mass_cancel(req));
+  return send_app(encode_sbe_mass_cancel(req));
 }
 
 Result<void> SbeOeClient::send_sequence(uint64_t next_seq_no) {
@@ -1339,7 +1348,8 @@ Result<void> SbeOeClient::send_sequence(uint64_t next_seq_no) {
 }
 
 Result<void> SbeOeClient::send_heartbeat() {
-  return send_raw(encode_fixp_unsequenced_heartbeat());
+  if (flow_ == FixpFlowType::Unsequenced) return send_raw(encode_fixp_unsequenced_heartbeat());
+  return send_sequence(next_seq_no_);
 }
 
 Result<void> SbeOeClient::terminate(uint8_t code, std::string_view reason) {
