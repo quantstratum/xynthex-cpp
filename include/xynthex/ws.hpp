@@ -164,10 +164,14 @@ struct WsServerFrame {
   std::optional<std::string> cl_ord_id;
 };
 
+/// Default maximum number of unread server frames buffered by the background reader.
+inline constexpr size_t kDefaultWsMaxQueue = 4096U;
+
 /// RFC 6455 WebSocket + Xynthex JSON client over TLS (or injectable ByteStream).
 /// When backed by a pollable socket (such as TlsStream), WsClient runs a background
 /// reader thread that answers server Ping frames automatically, queues incoming server
-/// messages for read_server_frame(), and marks the connection closed on Close or EOF.
+/// messages for read_server_frame() up to max_queue (closing the connection with
+/// ErrorCode::SlowConsumer if exceeded), and marks the connection closed on Close or EOF.
 class WsClient {
  public:
   static constexpr size_t kMaxClientFrameBytes = 65536U;
@@ -181,14 +185,18 @@ class WsClient {
   /// Connect over TLS and perform RFC 6455 WebSocket upgrade handshake.
   [[nodiscard]] static Result<WsClient> connect(std::string_view host, uint16_t port = 443,
                                                 std::string_view path = "/ws",
-                                                const TlsConfig& tls_config = {});
+                                                const TlsConfig& tls_config = {},
+                                                size_t max_queue = kDefaultWsMaxQueue);
 
   /// Perform RFC 6455 handshake over an already-connected ByteStream (for unit tests).
   [[nodiscard]] static Result<WsClient> upgrade(std::unique_ptr<ByteStream> stream,
-                                                std::string_view host, std::string_view path = "/ws");
+                                                std::string_view host,
+                                                std::string_view path = "/ws",
+                                                size_t max_queue = kDefaultWsMaxQueue);
 
   /// Wrap an already-upgraded ByteStream directly (for unit tests).
-  [[nodiscard]] static WsClient from_stream(std::unique_ptr<ByteStream> stream);
+  [[nodiscard]] static WsClient from_stream(std::unique_ptr<ByteStream> stream,
+                                            size_t max_queue = kDefaultWsMaxQueue);
 
   /// Send `hello` and wait for `welcome` (fails if server returns `error`).
   [[nodiscard]] Result<WsServerFrame> hello(std::string_view token);
@@ -226,7 +234,7 @@ class WsClient {
 
  private:
   struct Impl;
-  explicit WsClient(std::unique_ptr<ByteStream> stream);
+  explicit WsClient(std::unique_ptr<ByteStream> stream, size_t max_queue = kDefaultWsMaxQueue);
 
   std::unique_ptr<Impl> impl_;
 };

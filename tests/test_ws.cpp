@@ -376,6 +376,10 @@ int main() {
     class SocketStream final : public ByteStream {
      public:
       SocketStream(int fd, uint32_t timeout_ms) : fd_(fd), timeout_ms_(timeout_ms) {
+#ifdef SO_NOSIGPIPE
+        const int one = 1;
+        (void)::setsockopt(fd_, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
         if (timeout_ms_ > 0U) {
           timeval tv{};
           tv.tv_sec = static_cast<time_t>(timeout_ms_ / 1000U);
@@ -420,7 +424,12 @@ int main() {
         }
         size_t off = 0;
         while (off < buf.size()) {
-          const ssize_t rc = ::send(fd_, buf.data() + off, buf.size() - off, 0);
+#ifdef MSG_NOSIGNAL
+          constexpr int send_flags = MSG_NOSIGNAL;
+#else
+          constexpr int send_flags = 0;
+#endif
+          const ssize_t rc = ::send(fd_, buf.data() + off, buf.size() - off, send_flags);
           if (rc <= 0) {
             return std::unexpected(Error::make(ErrorCode::ConnectionClosed, "socket send failed"));
           }
@@ -639,6 +648,134 @@ int main() {
       auto s2 = ws.new_order(ord);
       CHECK(!s2.has_value() && s2.error().code == ErrorCode::ConnectionClosed);
       CHECK(raw_mock->tx_bytes().empty());
+      ws.close();
+    }
+
+    // 9a. Issue #16: fast server overflows max_queue while client does not read ->
+    //     connection closes, next read_server_frame() and new_order() return SlowConsumer.
+    {
+      int fds[2] = {-1, -1};
+      CHECK(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+
+      constexpr size_t kMaxQueue = 8U;
+      constexpr size_t kSendCount = 24U;
+      std::atomic<bool> server_saw_close{false};
+
+      auto ws = WsClient::from_stream(std::make_unique<SocketStream>(fds[0], 500U), kMaxQueue);
+
+      std::thread server([&, srv_fd = fds[1]]() {
+        SocketStream srv(srv_fd, 500U);
+        for (size_t i = 0U; i < kSendCount; ++i) {
+          const std::string msg =
+              R"({"type":"heartbeat","seq":")" + std::to_string(i) + R"("})";
+          const auto frame = encode_ws_frame(
+              WsOpcode::Text,
+              std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(msg.data()), msg.size()),
+              false);
+          if (!srv.write_all(frame)) {
+            server_saw_close.store(true, std::memory_order_release);
+            break;
+          }
+        }
+        // Wait for the client to close its side of the socket once the queue overflows.
+        std::array<uint8_t, 64> drain{};
+        for (int attempt = 0; attempt < 20; ++attempt) {
+          auto r = srv.read_some(drain);
+          if (!r || *r == 0U) {
+            server_saw_close.store(true, std::memory_order_release);
+            break;
+          }
+        }
+        srv.close();
+      });
+
+      server.join();
+      CHECK(server_saw_close.load(std::memory_order_acquire));
+
+      auto rx = ws.read_server_frame();
+      CHECK(!rx.has_value());
+      CHECK(rx.error().code == ErrorCode::SlowConsumer);
+
+      const WsNewOrder ord{
+          .req_id = 200ULL,
+          .cl_ord_id = 20001ULL,
+          .instrument = 1U,
+          .side = Side::Buy,
+          .qty = 1ULL,
+          .ord_type = OrdType::Limit,
+          .price = Uint128::from_u64(10000ULL),
+          .tif = TimeInForce::Gtc,
+      };
+      auto s1 = ws.new_order(ord);
+      CHECK(!s1.has_value());
+      CHECK(s1.error().code == ErrorCode::SlowConsumer);
+
+      auto s2 = ws.new_order(ord);
+      CHECK(!s2.has_value());
+      CHECK(s2.error().code == ErrorCode::SlowConsumer);
+
+      ws.close();
+    }
+
+    // 9b. Issue #16: fast server sends max_queue * 4 messages while client reads continuously ->
+    //     all messages arrive and client is never closed for slow consumer.
+    {
+      int fds[2] = {-1, -1};
+      CHECK(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+
+      constexpr size_t kMaxQueue = 32U;
+      constexpr size_t kTotalFrames = kMaxQueue * 4U;
+      std::atomic<bool> order_received{false};
+
+      auto ws = WsClient::from_stream(std::make_unique<SocketStream>(fds[0], 1000U), kMaxQueue);
+
+      std::thread server([&, srv_fd = fds[1]]() {
+        SocketStream srv(srv_fd, 1000U);
+        for (size_t i = 0U; i < kTotalFrames; ++i) {
+          const std::string msg =
+              R"({"type":"heartbeat","seq":")" + std::to_string(i) + R"("})";
+          const auto frame = encode_ws_frame(
+              WsOpcode::Text,
+              std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(msg.data()), msg.size()),
+              false);
+          if (!srv.write_all(frame)) {
+            return;
+          }
+          if ((i % 4U) == 3U) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+          }
+        }
+        auto ord_frame = read_ws_frame(srv);
+        if (ord_frame.has_value() && ord_frame->opcode == WsOpcode::Text) {
+          auto j = nlohmann::json::parse(ord_frame->payload);
+          if (j["type"] == "newOrder" && j["clOrdId"] == "20002") {
+            order_received.store(true, std::memory_order_release);
+          }
+        }
+        srv.close();
+      });
+
+      for (size_t i = 0U; i < kTotalFrames; ++i) {
+        auto frame = ws.read_server_frame();
+        CHECK(frame.has_value());
+        CHECK(frame->kind == WsServerFrameKind::Heartbeat);
+        CHECK(frame->payload["seq"] == std::to_string(i));
+      }
+
+      const WsNewOrder ord{
+          .req_id = 201ULL,
+          .cl_ord_id = 20002ULL,
+          .instrument = 1U,
+          .side = Side::Buy,
+          .qty = 2ULL,
+          .ord_type = OrdType::Limit,
+          .price = Uint128::from_u64(10000ULL),
+          .tif = TimeInForce::Gtc,
+      };
+      CHECK(ws.new_order(ord).has_value());
+
+      server.join();
+      CHECK(order_received.load(std::memory_order_acquire));
       ws.close();
     }
   }

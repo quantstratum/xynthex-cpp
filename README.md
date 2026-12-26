@@ -179,14 +179,14 @@ sudo apt-get install -y build-essential cmake ninja-build libssl-dev nlohmann-js
 brew install cmake ninja openssl@3 nlohmann-json
 ```
 
-### Option 1: CMake `FetchContent` (Recommended, pinned to `v0.8.3`)
+### Option 1: CMake `FetchContent` (Recommended, pinned to `v0.8.4`)
 
 ```cmake
 include(FetchContent)
 FetchContent_Declare(
   xynthex_cpp
   GIT_REPOSITORY https://github.com/quantstratum/xynthex-cpp.git
-  GIT_TAG v0.8.3
+  GIT_TAG v0.8.4
   GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(xynthex_cpp)
@@ -198,7 +198,7 @@ target_link_libraries(my_strategy PRIVATE xynthex::xynthex)
 
 ```sh
 git submodule add https://github.com/quantstratum/xynthex-cpp.git third_party/xynthex-cpp
-git -C third_party/xynthex-cpp checkout v0.8.3
+git -C third_party/xynthex-cpp checkout v0.8.4
 ```
 
 Then in your `CMakeLists.txt`:
@@ -330,6 +330,8 @@ int main() {
 
 The venue closes any WebSocket that does not answer a `Ping` with a `Pong` within three heartbeat intervals (`HeartbeatTimeout`; the interval is reported in `welcome.heartbeatMs`). On real TLS sockets, `WsClient` runs a background reader thread that automatically replies `Pong` to incoming `Ping` frames even when the application is not calling `read_server_frame()`, queues decoded server frames for `read_server_frame()`, and marks the session closed as soon as the peer sends a `Close` frame or drops the connection so subsequent sends return `ErrorCode::ConnectionClosed`. On a quiet session, `read_server_frame()` returns `ErrorCode::Timeout` when `TlsConfig::timeout_ms` (default 10,000 ms) elapses and the session remains open and usable.
 
+The unread server-frame queue is bounded by `max_queue`, which defaults to `xynthex::kDefaultWsMaxQueue` (`4096`) and can be configured via `WsClient::connect(host, port, path, tls_config, max_queue)` or `WsClient::from_stream(stream, max_queue)`. If the application reads more slowly than messages arrive and the queue reaches `max_queue`, `WsClient` clears the queued frames to keep memory bounded, closes the connection, and returns `ErrorCode::SlowConsumer` (`16`) on the next `read_server_frame()` and on every later send. An application that reads continuously will not hit this limit.
+
 ```cpp
 #include <xynthex/xynthex.hpp>
 #include <array>
@@ -358,7 +360,7 @@ int main() {
 
 ### 3. FIX 4.4 Order Entry (`FixClient`)
 
-Keeping a FIX 4.4 session alive is the application's responsibility: `FixClient` does not spawn a background heartbeat thread. Call `fix->heartbeat()` at least once within the `HeartBtInt (108)` interval negotiated in `logon()` (returned in `ack->heartbeat_int`, default 30 seconds) whenever no other outbound message is sent; otherwise the server sends a `TestRequest (35=1)` and closes the session after roughly two intervals. If your read loop receives `FixMsgKind::TestRequest`, reply with `fix->heartbeat(msg->get(112).value_or(""))`.
+Keeping a FIX 4.4 session alive is the application's responsibility: `FixClient` does not spawn a background heartbeat thread or read in the background. Because `FixClient` does not read in the background, after the venue closes a connection, sends keep returning without an error until the application reads the close. Call `fix->heartbeat()` at least once within the `HeartBtInt (108)` interval negotiated in `logon()` (returned in `ack->heartbeat_int`, default 30 seconds) whenever no other outbound message is sent; otherwise the server sends a `TestRequest (35=1)` and closes the session after roughly two intervals. If your read loop receives `FixMsgKind::TestRequest`, reply with `fix->heartbeat(msg->get(112).value_or(""))`.
 
 ```cpp
 #include <xynthex/xynthex.hpp>
@@ -409,6 +411,8 @@ int main() {
 
 ### 4. SBE Market Data (`SbeMdClient`)
 
+`SbeMdClient` does not read in the background: after the venue closes a connection, sends keep returning without an error until the application reads the close.
+
 ```cpp
 #include <xynthex/xynthex.hpp>
 #include <array>
@@ -434,7 +438,7 @@ int main() {
 
 ### 5. SBE Order Entry / FIXP (`SbeOeClient`)
 
-Keeping an SBE Order Entry session alive is the application's responsibility: `SbeOeClient` does not spawn a background keepalive thread. Call `oe->send_heartbeat()` at least once within the `keepalive_interval` acknowledged in `handshake()` (returned in `est->keepalive_interval`, in milliseconds; default 30,000 ms) whenever no other outbound message is sent; otherwise the server closes the session with `keepalive interval lapsed` after two intervals. `send_heartbeat()` sends a FIXP `Sequence (8)` frame with `next_seq_no()` on an idempotent flow (the default) or `UnsequencedHeartbeat (10)` on an unsequenced flow.
+Keeping an SBE Order Entry session alive is the application's responsibility: `SbeOeClient` does not spawn a background keepalive thread or read in the background. Because `SbeOeClient` does not read in the background, after the venue closes a connection, sends keep returning without an error until the application reads the close. Call `oe->send_heartbeat()` at least once within the `keepalive_interval` acknowledged in `handshake()` (returned in `est->keepalive_interval`, in milliseconds; default 30,000 ms) whenever no other outbound message is sent; otherwise the server closes the session with `keepalive interval lapsed` after two intervals. `send_heartbeat()` sends a FIXP `Sequence (8)` frame with `next_seq_no()` on an idempotent flow (the default) or `UnsequencedHeartbeat (10)` on an unsequenced flow.
 
 ```cpp
 #include <xynthex/xynthex.hpp>

@@ -341,17 +341,20 @@ struct WsClient::Impl {
   std::vector<uint8_t> rx_buf;
   std::string assembled;
   uint32_t read_timeout_ms{0};
+  size_t max_queue{kDefaultWsMaxQueue};
   std::mutex io_mutex;
   std::mutex queue_mutex;
   std::condition_variable queue_cv;
   std::deque<Result<WsServerFrame>> queue;
   std::optional<Error> terminal_error;
   std::atomic<bool> closed{false};
+  std::atomic<bool> slow_consumer{false};
   std::atomic<bool> stop{false};
   bool background_active{false};
   std::thread reader_thread;
 
-  explicit Impl(std::unique_ptr<ByteStream> s) : stream(std::move(s)) {
+  explicit Impl(std::unique_ptr<ByteStream> s, size_t max_q)
+      : stream(std::move(s)), max_queue(max_q == 0U ? kDefaultWsMaxQueue : max_q) {
     if (stream != nullptr) {
       read_timeout_ms = stream->read_timeout_ms();
       if (stream->poll_fd() >= 0) {
@@ -374,6 +377,49 @@ struct WsClient::Impl {
       }
     }
     queue_cv.notify_all();
+  }
+
+  [[nodiscard]] Error closed_error() {
+    if (slow_consumer.load(std::memory_order_acquire)) {
+      std::lock_guard<std::mutex> qlock(queue_mutex);
+      if (terminal_error.has_value()) {
+        return *terminal_error;
+      }
+      return Error::make(
+          ErrorCode::SlowConsumer,
+          "websocket slow consumer: unread queue exceeded limit " + std::to_string(max_queue));
+    }
+    return Error::make(ErrorCode::ConnectionClosed, "websocket stream is closed");
+  }
+
+  [[nodiscard]] bool enqueue_frame(Result<WsServerFrame> item) {
+    bool overflowed = false;
+    {
+      std::lock_guard<std::mutex> qlock(queue_mutex);
+      if (queue.size() >= max_queue) {
+        queue.clear();
+        terminal_error = Error::make(
+            ErrorCode::SlowConsumer,
+            "websocket slow consumer: unread queue exceeded limit " + std::to_string(max_queue));
+        slow_consumer.store(true, std::memory_order_release);
+        closed.store(true, std::memory_order_release);
+        overflowed = true;
+      } else {
+        queue.push_back(std::move(item));
+      }
+    }
+    if (overflowed) {
+      {
+        std::lock_guard<std::mutex> io_lock(io_mutex);
+        if (stream != nullptr) {
+          stream->close();
+        }
+      }
+      queue_cv.notify_all();
+      return false;
+    }
+    queue_cv.notify_one();
+    return true;
   }
 
   void reader_loop() {
@@ -417,6 +463,7 @@ struct WsClient::Impl {
       }
 
       std::optional<std::string> completed_text;
+      bool unexpected_opcode = false;
       {
         std::lock_guard<std::mutex> io_lock(io_mutex);
         if (stop.load(std::memory_order_acquire) || stream == nullptr ||
@@ -457,21 +504,23 @@ struct WsClient::Impl {
           }
           // Release io_mutex before JSON parse + queue push.
         } else {
-          std::lock_guard<std::mutex> qlock(queue_mutex);
-          queue.push_back(
-              std::unexpected(Error::make(ErrorCode::ProtocolError, "unexpected websocket opcode")));
-          queue_cv.notify_one();
-          continue;
+          unexpected_opcode = true;
         }
+      }
+
+      if (unexpected_opcode) {
+        if (!enqueue_frame(std::unexpected(
+                Error::make(ErrorCode::ProtocolError, "unexpected websocket opcode")))) {
+          break;
+        }
+        continue;
       }
 
       if (completed_text.has_value()) {
         auto parsed = parse_ws_server_frame(*completed_text);
-        {
-          std::lock_guard<std::mutex> qlock(queue_mutex);
-          queue.push_back(std::move(parsed));
+        if (!enqueue_frame(std::move(parsed))) {
+          break;
         }
-        queue_cv.notify_one();
       }
     }
   }
@@ -495,8 +544,8 @@ struct WsClient::Impl {
   }
 };
 
-WsClient::WsClient(std::unique_ptr<ByteStream> stream)
-    : impl_(std::make_unique<Impl>(std::move(stream))) {}
+WsClient::WsClient(std::unique_ptr<ByteStream> stream, size_t max_queue)
+    : impl_(std::make_unique<Impl>(std::move(stream), max_queue)) {}
 
 WsClient::~WsClient() { close(); }
 
@@ -504,16 +553,16 @@ WsClient::WsClient(WsClient&& other) noexcept = default;
 WsClient& WsClient::operator=(WsClient&& other) noexcept = default;
 
 Result<WsClient> WsClient::connect(std::string_view host, uint16_t port, std::string_view path,
-                                   const TlsConfig& tls_config) {
+                                   const TlsConfig& tls_config, size_t max_queue) {
   auto tls = TlsStream::connect(host, port, tls_config);
   if (!tls) {
     return std::unexpected(tls.error());
   }
-  return upgrade(std::unique_ptr<ByteStream>(std::move(*tls)), host, path);
+  return upgrade(std::unique_ptr<ByteStream>(std::move(*tls)), host, path, max_queue);
 }
 
 Result<WsClient> WsClient::upgrade(std::unique_ptr<ByteStream> stream, std::string_view host,
-                                   std::string_view path) {
+                                   std::string_view path, size_t max_queue) {
   if (stream == nullptr) {
     return std::unexpected(Error::make(ErrorCode::InvalidArgument, "null stream for ws upgrade"));
   }
@@ -592,16 +641,19 @@ Result<WsClient> WsClient::upgrade(std::unique_ptr<ByteStream> stream, std::stri
         Error::make(ErrorCode::ProtocolError, "sec-websocket-accept mismatch in handshake"));
   }
 
-  return WsClient(std::move(stream));
+  return WsClient(std::move(stream), max_queue);
 }
 
-WsClient WsClient::from_stream(std::unique_ptr<ByteStream> stream) {
-  return WsClient(std::move(stream));
+WsClient WsClient::from_stream(std::unique_ptr<ByteStream> stream, size_t max_queue) {
+  return WsClient(std::move(stream), max_queue);
 }
 
 Result<void> WsClient::send_json(const nlohmann::json& msg) {
-  if (impl_ == nullptr || impl_->closed.load(std::memory_order_acquire)) {
+  if (impl_ == nullptr) {
     return std::unexpected(Error::make(ErrorCode::ConnectionClosed, "websocket stream is closed"));
+  }
+  if (impl_->closed.load(std::memory_order_acquire)) {
+    return std::unexpected(impl_->closed_error());
   }
   const std::string serialized = msg.dump();
   if (serialized.size() > kMaxClientFrameBytes) {
@@ -616,7 +668,7 @@ Result<void> WsClient::send_json(const nlohmann::json& msg) {
 
   std::lock_guard<std::mutex> io_lock(impl_->io_mutex);
   if (impl_->stream == nullptr || impl_->closed.load(std::memory_order_acquire)) {
-    return std::unexpected(Error::make(ErrorCode::ConnectionClosed, "websocket stream is closed"));
+    return std::unexpected(impl_->closed_error());
   }
   if (impl_->background_active) {
     const int fd = impl_->stream->poll_fd();
@@ -633,6 +685,9 @@ Result<void> WsClient::send_json(const nlohmann::json& msg) {
   }
   auto wr = impl_->stream->write_all(frame);
   if (!wr && wr.error().code != ErrorCode::Timeout) {
+    if (impl_->slow_consumer.load(std::memory_order_acquire)) {
+      return std::unexpected(impl_->closed_error());
+    }
     impl_->record_terminal_error(wr.error());
   }
   return wr;
@@ -645,6 +700,9 @@ Result<WsServerFrame> WsClient::read_server_frame() {
 
   if (impl_->background_active) {
     std::unique_lock<std::mutex> qlock(impl_->queue_mutex);
+    if (impl_->slow_consumer.load(std::memory_order_acquire) && impl_->terminal_error.has_value()) {
+      return std::unexpected(*impl_->terminal_error);
+    }
     auto ready_pred = [this]() {
       return !impl_->queue.empty() || impl_->terminal_error.has_value() ||
              impl_->stop.load(std::memory_order_acquire);
@@ -658,6 +716,9 @@ Result<WsServerFrame> WsClient::read_server_frame() {
       } else {
         impl_->queue_cv.wait(qlock, ready_pred);
       }
+    }
+    if (impl_->slow_consumer.load(std::memory_order_acquire) && impl_->terminal_error.has_value()) {
+      return std::unexpected(*impl_->terminal_error);
     }
     if (!impl_->queue.empty()) {
       auto item = std::move(impl_->queue.front());

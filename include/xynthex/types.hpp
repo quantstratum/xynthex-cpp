@@ -30,6 +30,7 @@ enum class ErrorCode : uint16_t {
   ServerRejected = 13,
   Unsupported = 14,
   Timeout = 15,
+  SlowConsumer = 16,
 };
 
 /// Typed error value carried by Result<T>.
