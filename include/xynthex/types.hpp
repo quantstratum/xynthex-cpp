@@ -11,7 +11,7 @@
 namespace xynthex {
 
 /// Target Xynthex server release that this client version is built and verified against.
-inline constexpr std::string_view kXynthexServerVersion = "1.2.37";
+inline constexpr std::string_view kXynthexServerVersion = "1.2.60";
 
 /// Categorized error codes returned by all xynthex-cpp operations.
 enum class ErrorCode : uint16_t {
@@ -38,12 +38,19 @@ struct Error {
   std::optional<uint16_t> detail_code;
   std::optional<std::string> param;
   std::optional<std::string> detail;
+  std::optional<uint64_t> retry_after;
 
   [[nodiscard]] static Error make(ErrorCode c, std::string msg,
                                   std::optional<uint16_t> detail_code_val = std::nullopt,
                                   std::optional<std::string> param_val = std::nullopt,
-                                  std::optional<std::string> detail_val = std::nullopt) {
-    return Error{c, std::move(msg), detail_code_val, std::move(param_val), std::move(detail_val)};
+                                  std::optional<std::string> detail_val = std::nullopt,
+                                  std::optional<uint64_t> retry_after_val = std::nullopt) {
+    return Error{c,
+                 std::move(msg),
+                 detail_code_val,
+                 std::move(param_val),
+                 std::move(detail_val),
+                 retry_after_val};
   }
 };
 

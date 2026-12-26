@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.25)
 
 project(
   xynthex-cpp
-  VERSION 0.6.0
+  VERSION 0.7.0
   DESCRIPTION "Official C++23 client library for the Xynthex exchange gateways"
   LANGUAGES CXX
 )
@@ -40,6 +40,7 @@ add_library(
   src/types.cpp
   src/tls.cpp
   src/rest.cpp
+  src/auth.cpp
   src/ws.cpp
   src/fix.cpp
   src/sbe.cpp
@@ -76,6 +77,7 @@ if(XYNTHEX_BUILD_TESTS)
   set(XYNTHEX_TEST_TARGETS
     test_types
     test_rest
+    test_auth
     test_ws
     test_fix
     test_sbe

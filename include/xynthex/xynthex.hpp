@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "xynthex/auth.hpp"
 #include "xynthex/fix.hpp"
 #include "xynthex/rest.hpp"
 #include "xynthex/sbe.hpp"

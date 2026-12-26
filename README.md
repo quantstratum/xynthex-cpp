@@ -2,7 +2,7 @@
 
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![Release](https://img.shields.io/github/v/release/quantstratum/xynthex-cpp)](https://github.com/quantstratum/xynthex-cpp/releases)
-[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.37-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.37)
+[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.60-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.60)
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-blue.svg)](./CMakeLists.txt)
 [![CMake](https://img.shields.io/badge/cmake-4%2B-064F8C.svg)](./CMakeLists.txt)
 [![Stars](https://img.shields.io/github/stars/quantstratum/xynthex-cpp.svg)](https://github.com/quantstratum/xynthex-cpp/stargazers)
@@ -22,6 +22,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 | `xynthex-cpp` | Xynthex Server | OpenAPI | SBE Schema | FIX 4.4 |
 |---|---|---|---|---|
+| `0.7.x` | `1.2.60` | `1.2.60` (24 trading + 12 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.6.x` | `1.2.37` | `1.2.37` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.5.x` | `1.2.20` | `1.2.20` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.4.x` | `1.2.12` | `1.2.12` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
@@ -31,7 +32,8 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 ## Key Features
 
-- **All Five Xynthex TLS Gateways in One Library (Xynthex v1.2.37)**:
+- **Account & API Key Management + All Five Xynthex TLS Gateways (Xynthex v1.2.60)**:
+  - **Account & Auth API** (`xynthex::AuthClient`, `xynthex::bootstrap_guest`): Synchronous HTTP/1.1 (`GET`/`POST`/`PATCH`/`DELETE`) over TLS for `/auth/health`, `/auth/config`, `/auth/openapi.json`, temporary guest onboarding (`create_guest()`, `logout()`), account preferences (`me()`, `update_account()`), test fund deposits (`deposit()` with client-side `0..=10^15` quanta validation), scoped API key lifecycle (`list_api_keys()`, `create_api_key()`, `revoke_api_key(id, allow_self)`), short-lived web gateway tokens (`gateway_token()`), and one-call `bootstrap_guest()` orchestration returning an active `AuthClient`, `UserView`, `CreatedApiKey`, and ready-to-use `RestClient`.
   - **REST API** (`xynthex::RestClient`): Synchronous HTTP/1.1 (`GET`/`POST`/`PUT`/`DELETE`) over TLS for `/auth/config`, `/api/v1/status`, `/api/v1/run`, paginated run history (`runs()` -> `GET /api/v1/runs`), instrument definitions (`InstrumentsAnswer::run_id`), L2 order books, trades, candles, reference data, marks, funding, equity, account summary (`account()`, including `ClosedTotals` via `collateral.closed`, `previous_run`, and `SettledRow::at_run_start`), paginated/filtered open positions (`positions()`, `position()` with optional Greeks), full REST order entry (place by `instrument` or `symbol`, replace/cancel/query by order ID or client order ID, mass cancel), triggers (list/place/cancel), fills (`fills(from, limit, adl, run_id)` with `FillsAnswer::run_id`), and session management.
   - **WebSocket** (`xynthex::WsClient`): Full RFC 6455 client over WSS with SHA-1/Base64 handshake verification, automatic `Ping`/`Pong` handling, market data and account subscriptions, session management with optional session takeover (`open_session(..., takeover = true)` / `sessionClosed` with `closeReason: "takenOver"`), order management (`postOnly`/`reduceOnly`), mass cancel (`massCancel`/`massCancelReport`/`massCancelRejected`), triggers, and report replay.
   - **FIX 4.4** (`xynthex::FixClient`): Full SOH-delimited FIX 4.4 session and application client with `BeginString`/`BodyLength`/`CheckSum` validation, `ACC<account_id>` sender identity, sequence tracking, orders (`ExecInst` `"6"`/`"E"`/`"6 E"`, `OcoGroup` `20021`), cancels, replaces, mass cancel (`OrderMassCancelRequest` `q` / `OrderMassCancelReport` `r`), security lists, and account/liquidation reports.
@@ -53,13 +55,15 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 ```mermaid
 flowchart LR
-    App["C++23 Strategy / Bot"] --> Rest["RestClient\n(HTTP/1.1 + TLS)"]
+    App["C++23 Strategy / Bot"] --> Auth["AuthClient\n(/auth/* + Cookie / Bearer)"]
+    App --> Rest["RestClient\n(HTTP/1.1 + TLS)"]
     App --> Ws["WsClient\n(RFC 6455 WSS + JSON)"]
     App --> Fix["FixClient\n(FIX 4.4 SOH + TLS)"]
     App --> SbeOe["SbeOeClient\n(SOFH + FIXP 2748 v0\n+ SBE 22617 v4)"]
     App --> SbeMd["SbeMdClient\n(4B LE + SBE 22617 v4)"]
 
-    Rest --> Tls["TlsStream / ByteStream\n(RAII OpenSSL 3)"]
+    Auth --> Tls["TlsStream / ByteStream\n(RAII OpenSSL 3)"]
+    Rest --> Tls
     Ws --> Tls
     Fix --> Tls
     SbeOe --> Tls
@@ -78,6 +82,7 @@ flowchart LR
 | [`xynthex/types.hpp`](./include/xynthex/types.hpp) | `ErrorCode`, `Error`, `Result<T>`, `Uint128`, `Int128`, `Dec128`, `ReasonCode`, `CancelReason`, `MassCancelScope`, `MassCancelSide`, `MassCancelOutcome`, `Side`, `OrdType`, `TimeInForce`, `CancelOnDisconnect`, `SubScope`, `parse_u64`, `parse_i64` | Core vocabulary types, exact 128-bit numerics, S1 reason codes (`0..34`), cancel reasons (`0..12`), and wire enum helpers |
 | [`xynthex/tls.hpp`](./include/xynthex/tls.hpp) | `ByteStream`, `TlsConfig`, `TlsStream` | Abstract synchronous stream interface and RAII OpenSSL 3 TLS transport with SNI and verification |
 | [`xynthex/rest.hpp`](./include/xynthex/rest.hpp) | `RestClient`, `AuthConfig`, `StatusAnswer`, `RunAnswer`, `RunRow`, `RunsAnswer`, `InstrumentDefinition`, `InstrumentsAnswer`, `BookAnswer`, `AccountAnswer`, `AccountPreviousRun`, `PositionsQuery`, `PositionsAnswer`, `PositionAnswer`, `PositionView`, `ClosedTotals`, `CollateralTotals`, `Liquidation`, `SettledRow`, `Greeks`, `PositionGreeks`, `UnderlyingGreeks`, `OrderAnswer`, `MassCancelAnswer`, `OrderView`, `FillsAnswer`, `SessionAnswer`, `NewOrderBody`, `ReplaceBody`, `PlaceTriggerBody`, `CandleQuery`, `url_encode` | Synchronous HTTP/1.1 + TLS client for `/auth/config` and `/api/v1/*` market data, run history (`runs()`), account (including `collateral.closed`), positions, order entry (by `instrument` or `symbol`), trigger, fill (`fills(..., adl, run_id)`), and session endpoints |
+| [`xynthex/auth.hpp`](./include/xynthex/auth.hpp) | `AuthClient`, `bootstrap_guest`, `GuestBootstrapOptions`, `GuestSession`, `AccountRole`, `KeyScope`, `UserKind`, `AuthHealth`, `PublicEndpoints`, `UserView`, `ApiKeyRecord`, `ApiKeyList`, `CreatedApiKey`, `GatewayToken`, `DepositAccepted`, `LoggedOut`, `Revoked`, `UpdateAccountBody`, `CreateApiKeyBody`, `DepositBody`, `kMaxDepositQuanta` | Account, session cookie, deposit, and scoped API key client for `/auth/*` plus one-call guest bootstrap |
 | [`xynthex/ws.hpp`](./include/xynthex/ws.hpp) | `WsClient`, `WsFrame`, `WsServerFrame`, `WsServerFrameKind`, `WsNewOrder`, `WsCancelOrder`, `WsReplaceOrder`, `WsPlaceTrigger` | RFC 6455 framing/handshake and typed Xynthex JSON WebSocket market-data and order-entry client |
 | [`xynthex/fix.hpp`](./include/xynthex/fix.hpp) | `FixClient`, `FixMessage`, `FixMsgKind`, `FixLogonAck`, `FixExecutionReport`, `FixMassCancelReport`, `FixNewOrderSingle`, `FixCancelOrder`, `FixReplaceOrder`, `FixMassCancelRequest` | FIX 4.4 frame codec, checksum validation, session state, and typed execution/report decoders |
 | [`xynthex/sbe.hpp`](./include/xynthex/sbe.hpp) | `SbeOeClient`, `SbeMdClient`, `SbeHeader`, `FixpMessage`, `SbeMdMessage`, `SbeOeMessage`, `SbeMassCancel`, `SbeMassCancelReport`, `encode_sofh_frame`, `encode_le4_frame` | SOFH and 4-byte LE framing, FIXP schema `2748` v0, SBE-MD (`1..24`), and SBE-OE (`100..130`) codecs |
@@ -105,6 +110,37 @@ Xynthex never uses IEEE 754 floating-point numbers on wire or ledger paths. `xyn
 - **`Dec128`**: Signed 128-bit fixed-point decimal (`lo: uint64_t`, `hi: int64_t`, `scale: uint8_t`) representing `mantissa * 10^(-scale)`. Used for `xyz_quantum`, contract sizes, tick/lot increments, strikes, marks, funding rates, index values, and settlement prices.
 - **Lot Quantities (`uint64_t`)**: Order sizes, book level depths, fills, and open interest are exact integer lot counts. Query `GET /api/v1/run` or `GET /api/v1/instruments` (or inspect `cash_decimals` and `xyz_quantum` in the logon acknowledgements) to convert between wire ticks/lots and human display decimals.
 
+## Authentication & Google Sign-In Flow
+
+`AuthClient` supports both **session cookie** authentication (for temporary guest accounts created programmatically via `create_guest()` or `bootstrap_guest()`) and **Bearer API key** authentication (`account` scope) for persistent accounts.
+
+### Persistent Accounts (Google OIDC)
+
+Google OIDC sign-in (`/auth/google/login` and `/auth/google/callback`) is browser-only because it requires interactive consent with Google. To automate a persistent Google-backed account in C++:
+
+1. Sign in with Google at **[https://xynthex.quantstratum.com](https://xynthex.quantstratum.com)** in your browser.
+2. Open **Account -> API Keys** and create a key with the `account` scope (add `trade` if the same key will also trade).
+3. Pass that key to `xynthex::AuthClient::with_api_key("xynthex.quantstratum.com", 443, api_key)` to manage preferences, deposit test funds, and rotate or revoke keys programmatically.
+
+### Web-to-Client Action Mapping
+
+| Web App Action | HTTP Route | `xynthex-cpp` Call |
+|---|---|---|
+| Check auth service liveness | `GET /auth/health` | `auth.health()` |
+| Discover public endpoints & auth modes | `GET /auth/config` | `auth.config()` |
+| Fetch Auth OpenAPI 3.1 schema | `GET /auth/openapi.json` | `auth.openapi()` |
+| Continue as Guest (24h account) | `POST /auth/guest` | `auth.create_guest()` or `xynthex::bootstrap_guest(...)` |
+| Sign Out (deletes guest & revokes keys) | `POST /auth/logout` | `auth.logout()` |
+| View signed-in profile | `GET /auth/me` | `auth.me()` |
+| Change role or Cancel-on-Disconnect | `PATCH /auth/account` | `auth.update_account(UpdateAccountBody{...})` |
+| Deposit test USDC / XYZ funds | `POST /auth/deposit` | `auth.deposit(DepositBody{...})` |
+| List API keys | `GET /auth/api-keys` | `auth.list_api_keys()` |
+| Create scoped API key | `POST /auth/api-keys` | `auth.create_api_key(CreateApiKeyBody{...})` |
+| Revoke API key | `DELETE /auth/api-keys/{id}` | `auth.revoke_api_key(id, allow_self)` |
+| Mint 15-minute web gateway token | `POST /auth/gateway-token` | `auth.gateway_token()` (session only) |
+| Place / replace / cancel orders | `POST`/`PUT`/`DELETE /api/v1/orders` | `rest.place_order(...)`, `rest.replace_order_by_id(...)`, `rest.cancel_order_by_id(...)` |
+| Inspect account, positions & fills | `GET /api/v1/account`, `/positions`, `/fills` | `rest.account()`, `rest.positions(...)`, `rest.fills(...)` |
+
 ## Installation
 
 ### Requirements
@@ -125,14 +161,14 @@ sudo apt-get install -y build-essential cmake ninja-build libssl-dev nlohmann-js
 brew install cmake ninja openssl@3 nlohmann-json
 ```
 
-### Option 1: CMake `FetchContent` (Recommended, pinned to `v0.6.0`)
+### Option 1: CMake `FetchContent` (Recommended, pinned to `v0.7.0`)
 
 ```cmake
 include(FetchContent)
 FetchContent_Declare(
   xynthex_cpp
   GIT_REPOSITORY https://github.com/quantstratum/xynthex-cpp.git
-  GIT_TAG v0.6.0
+  GIT_TAG v0.7.0
   GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(xynthex_cpp)
@@ -144,7 +180,7 @@ target_link_libraries(my_strategy PRIVATE xynthex::xynthex)
 
 ```sh
 git submodule add https://github.com/quantstratum/xynthex-cpp.git third_party/xynthex-cpp
-git -C third_party/xynthex-cpp checkout v0.6.0
+git -C third_party/xynthex-cpp checkout v0.7.0
 ```
 
 Then in your `CMakeLists.txt`:
@@ -158,6 +194,44 @@ target_link_libraries(my_strategy PRIVATE xynthex::xynthex)
 ## Quick Start
 
 All examples include `<xynthex/xynthex.hpp>` and handle errors explicitly via `xynthex::Result<T>` (`std::expected<T, xynthex::Error>`).
+
+### 0. Guest Bootstrap & Account Management (`bootstrap_guest` / `AuthClient`)
+
+```cpp
+#include <xynthex/xynthex.hpp>
+#include <iostream>
+
+int main() {
+  xynthex::GuestBootstrapOptions opts;
+  opts.role = xynthex::AccountRole::MarketMaker;
+  opts.cancel_on_disconnect = true;
+  opts.deposit_cash = 10'000'000'000LL;  // 10,000 USDC in 10^-6 quanta
+  opts.key_label = "cpp-quickstart";
+
+  auto session = xynthex::bootstrap_guest("xynthex.quantstratum.com", 443, opts);
+  if (!session) {
+    std::cerr << "bootstrap_guest failed: " << session.error().message << '\n';
+    return 1;
+  }
+
+  std::cout << "Guest account " << session->user.sender_comp_id << " ready ("
+            << session->api_key.to_debug_string() << ")\n";
+
+  if (auto acct = session->rest.account()) {
+    std::cout << "Positions: " << acct->position_count << '\n';
+  }
+
+  // Optional: manage keys with the minted account-scoped API key.
+  auto key_auth = xynthex::AuthClient::with_api_key("xynthex.quantstratum.com", 443,
+                                                    session->api_key.token);
+  if (auto keys = key_auth.list_api_keys()) {
+    std::cout << "Active API keys: " << keys->keys.size() << '\n';
+  }
+
+  // Warning: logging out a guest deletes the temporary account and revokes its keys.
+  (void)session->auth.logout();
+}
+```
 
 ### 1. REST API (`RestClient`)
 
@@ -302,11 +376,12 @@ xynthex-cpp/
 │   ├── types.hpp             # Result<T>, Error, Uint128, Int128, Dec128, ReasonCode
 │   ├── tls.hpp               # ByteStream interface and RAII OpenSSL 3 TlsStream
 │   ├── rest.hpp              # Synchronous HTTP/1.1 + TLS REST client
+│   ├── auth.hpp              # Account, session cookie, deposit, and API key client
 │   ├── ws.hpp                # RFC 6455 WebSocket + Xynthex JSON client
 │   ├── fix.hpp               # FIX 4.4 codec, session, and typed report decoders
 │   ├── sbe.hpp               # SOFH/4B-LE framing, FIXP 2748 v0, SBE 22617 v4 clients
 │   └── xynthex.hpp           # Umbrella header
-├── src/                      # Static library implementation (types, tls, rest, ws, fix, sbe)
+├── src/                      # Static library implementation (types, tls, rest, auth, ws, fix, sbe)
 ├── tests/                    # CTest unit test suite (mock streams + all five protocols)
 ├── rules/                    # C++23 engineering rules and coding standards
 ├── .github/workflows/        # Linux & macOS CI workflow (ci.yml)
@@ -325,7 +400,7 @@ make pre-push
 `make pre-push` runs three stages:
 
 1. `configure`: Configures CMake with Ninja in `Release` mode (`CMAKE_CXX_STANDARD=23`, `CMAKE_CXX_EXTENSIONS=OFF`).
-2. `build`: Compiles `xynthex` and all five test executables (`test_types`, `test_rest`, `test_ws`, `test_fix`, `test_sbe`) under `-Wall -Wextra -Wpedantic -Werror`.
+2. `build`: Compiles `xynthex` and all six test executables (`test_types`, `test_rest`, `test_auth`, `test_ws`, `test_fix`, `test_sbe`) under `-Wall -Wextra -Wpedantic -Werror`.
 3. `test`: Executes the full CTest suite with `--output-on-failure`.
 
 GitHub Actions (`.github/workflows/ci.yml`) runs `make pre-push` on every push and pull request across both `ubuntu-latest` and `macos-latest`.
