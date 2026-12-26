@@ -274,15 +274,16 @@ std::string fixp_establishment_reject_name(uint8_t code) {
 
 std::vector<uint8_t> encode_sofh_frame(std::span<const uint8_t> sbe_payload) {
   const uint32_t total_len = static_cast<uint32_t>(kSofhHeaderSize + sbe_payload.size());
-  std::vector<uint8_t> out;
-  out.reserve(total_len);
-  out.push_back(static_cast<uint8_t>((total_len >> 24U) & 0xFFU));
-  out.push_back(static_cast<uint8_t>((total_len >> 16U) & 0xFFU));
-  out.push_back(static_cast<uint8_t>((total_len >> 8U) & 0xFFU));
-  out.push_back(static_cast<uint8_t>(total_len & 0xFFU));
-  out.push_back(static_cast<uint8_t>((kSofhEncodingSbeLe >> 8U) & 0xFFU));
-  out.push_back(static_cast<uint8_t>(kSofhEncodingSbeLe & 0xFFU));
-  out.insert(out.end(), sbe_payload.begin(), sbe_payload.end());
+  std::vector<uint8_t> out(total_len);
+  out[0] = static_cast<uint8_t>((total_len >> 24U) & 0xFFU);
+  out[1] = static_cast<uint8_t>((total_len >> 16U) & 0xFFU);
+  out[2] = static_cast<uint8_t>((total_len >> 8U) & 0xFFU);
+  out[3] = static_cast<uint8_t>(total_len & 0xFFU);
+  out[4] = static_cast<uint8_t>((kSofhEncodingSbeLe >> 8U) & 0xFFU);
+  out[5] = static_cast<uint8_t>(kSofhEncodingSbeLe & 0xFFU);
+  if (!sbe_payload.empty()) {
+    std::memcpy(out.data() + kSofhHeaderSize, sbe_payload.data(), sbe_payload.size());
+  }
   return out;
 }
 
@@ -317,10 +318,11 @@ Result<std::vector<uint8_t>> read_sofh_frame(ByteStream& stream) {
 }
 
 std::vector<uint8_t> encode_le4_frame(std::span<const uint8_t> sbe_payload) {
-  std::vector<uint8_t> out;
-  out.reserve(4U + sbe_payload.size());
-  append_u32_le(out, static_cast<uint32_t>(sbe_payload.size()));
-  out.insert(out.end(), sbe_payload.begin(), sbe_payload.end());
+  std::vector<uint8_t> out(4U + sbe_payload.size());
+  write_u32_le(out, 0U, static_cast<uint32_t>(sbe_payload.size()));
+  if (!sbe_payload.empty()) {
+    std::memcpy(out.data() + 4U, sbe_payload.data(), sbe_payload.size());
+  }
   return out;
 }
 

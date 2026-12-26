@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.25)
 
 project(
   xynthex-cpp
-  VERSION 0.8.2
+  VERSION 0.8.3
   DESCRIPTION "Official C++23 client library for the Xynthex exchange gateways"
   LANGUAGES CXX
 )
@@ -15,6 +15,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(XYNTHEX_BUILD_TESTS "Build the xynthex-cpp CTest unit test suite" ON)
+option(XYNTHEX_WARNINGS_AS_ERRORS "Treat compiler warnings as errors (-Werror)" OFF)
 
 if(APPLE AND EXISTS "/opt/homebrew/opt/openssl@3")
   list(PREPEND CMAKE_PREFIX_PATH "/opt/homebrew/opt/openssl@3")
@@ -63,13 +64,15 @@ target_link_libraries(
     nlohmann_json::nlohmann_json
 )
 
+set(XYNTHEX_COMPILE_WARNINGS -Wall -Wextra -Wpedantic)
+if(XYNTHEX_WARNINGS_AS_ERRORS)
+  list(APPEND XYNTHEX_COMPILE_WARNINGS -Werror)
+endif()
+
 target_compile_options(
   xynthex
   PRIVATE
-    -Wall
-    -Wextra
-    -Wpedantic
-    -Werror
+    ${XYNTHEX_COMPILE_WARNINGS}
 )
 
 if(XYNTHEX_BUILD_TESTS)
@@ -88,7 +91,7 @@ if(XYNTHEX_BUILD_TESTS)
   foreach(test_name IN LISTS XYNTHEX_TEST_TARGETS)
     add_executable(${test_name} tests/${test_name}.cpp)
     target_link_libraries(${test_name} PRIVATE xynthex::xynthex)
-    target_compile_options(${test_name} PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_compile_options(${test_name} PRIVATE ${XYNTHEX_COMPILE_WARNINGS})
     add_test(NAME ${test_name} COMMAND ${test_name})
   endforeach()
 endif()

@@ -188,34 +188,37 @@ std::string compute_ws_accept_key(std::string_view client_key) {
 
 std::vector<uint8_t> encode_ws_frame(WsOpcode opcode, std::span<const uint8_t> payload, bool mask,
                                      std::array<uint8_t, 4> mask_key) {
-  std::vector<uint8_t> out;
-  out.reserve(payload.size() + 14U);
+  const size_t len_bytes = (payload.size() <= 125U) ? 0U : ((payload.size() <= 65535U) ? 2U : 8U);
+  const size_t mask_bytes = mask ? 4U : 0U;
+  std::vector<uint8_t> out(2U + len_bytes + mask_bytes + payload.size());
+  size_t pos = 0U;
 
-  const uint8_t b0 = static_cast<uint8_t>(0x80U | (static_cast<uint8_t>(opcode) & 0x0FU));
-  out.push_back(b0);
+  out[pos++] = static_cast<uint8_t>(0x80U | (static_cast<uint8_t>(opcode) & 0x0FU));
 
   const uint8_t mask_bit = mask ? 0x80U : 0x00U;
   if (payload.size() <= 125U) {
-    out.push_back(static_cast<uint8_t>(mask_bit | payload.size()));
+    out[pos++] = static_cast<uint8_t>(mask_bit | payload.size());
   } else if (payload.size() <= 65535U) {
-    out.push_back(static_cast<uint8_t>(mask_bit | 126U));
-    out.push_back(static_cast<uint8_t>((payload.size() >> 8U) & 0xFFU));
-    out.push_back(static_cast<uint8_t>(payload.size() & 0xFFU));
+    out[pos++] = static_cast<uint8_t>(mask_bit | 126U);
+    out[pos++] = static_cast<uint8_t>((payload.size() >> 8U) & 0xFFU);
+    out[pos++] = static_cast<uint8_t>(payload.size() & 0xFFU);
   } else {
-    out.push_back(static_cast<uint8_t>(mask_bit | 127U));
+    out[pos++] = static_cast<uint8_t>(mask_bit | 127U);
     const uint64_t len = static_cast<uint64_t>(payload.size());
     for (int shift = 56; shift >= 0; shift -= 8) {
-      out.push_back(static_cast<uint8_t>((len >> static_cast<unsigned>(shift)) & 0xFFU));
+      out[pos++] = static_cast<uint8_t>((len >> static_cast<unsigned>(shift)) & 0xFFU);
     }
   }
 
   if (mask) {
-    out.insert(out.end(), mask_key.begin(), mask_key.end());
-    for (size_t i = 0; i < payload.size(); ++i) {
-      out.push_back(static_cast<uint8_t>(payload[i] ^ mask_key[i & 3U]));
+    for (uint8_t b : mask_key) {
+      out[pos++] = b;
     }
-  } else {
-    out.insert(out.end(), payload.begin(), payload.end());
+    for (size_t i = 0; i < payload.size(); ++i) {
+      out[pos++] = static_cast<uint8_t>(payload[i] ^ mask_key[i & 3U]);
+    }
+  } else if (!payload.empty()) {
+    std::memcpy(out.data() + pos, payload.data(), payload.size());
   }
 
   return out;
