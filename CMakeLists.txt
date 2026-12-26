@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.25)
 
 project(
   xynthex-cpp
-  VERSION 0.8.6
+  VERSION 0.8.7
   DESCRIPTION "Official C++23 client library for the Xynthex exchange gateways"
   LANGUAGES CXX
 )

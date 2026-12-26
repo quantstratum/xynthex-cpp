@@ -179,14 +179,14 @@ sudo apt-get install -y build-essential cmake ninja-build libssl-dev nlohmann-js
 brew install cmake ninja openssl@3 nlohmann-json
 ```
 
-### Option 1: CMake `FetchContent` (Recommended, pinned to `v0.8.6`)
+### Option 1: CMake `FetchContent` (Recommended, pinned to `v0.8.7`)
 
 ```cmake
 include(FetchContent)
 FetchContent_Declare(
   xynthex_cpp
   GIT_REPOSITORY https://github.com/quantstratum/xynthex-cpp.git
-  GIT_TAG v0.8.6
+  GIT_TAG v0.8.7
   GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(xynthex_cpp)
@@ -198,7 +198,7 @@ target_link_libraries(my_strategy PRIVATE xynthex::xynthex)
 
 ```sh
 git submodule add https://github.com/quantstratum/xynthex-cpp.git third_party/xynthex-cpp
-git -C third_party/xynthex-cpp checkout v0.8.6
+git -C third_party/xynthex-cpp checkout v0.8.7
 ```
 
 Then in your `CMakeLists.txt`:
@@ -332,7 +332,7 @@ int main() {
 
 The venue closes any WebSocket that does not answer a `Ping` with a `Pong` within three heartbeat intervals (`HeartbeatTimeout`; the interval is reported in `welcome.heartbeatMs`). On real TLS sockets, `WsClient` runs a background reader thread that automatically replies `Pong` to incoming `Ping` frames even when the application is not calling `read_server_frame()`, queues decoded server frames for `read_server_frame()`, and marks the session closed as soon as the peer sends a `Close` frame or drops the connection so subsequent sends return `ErrorCode::ConnectionClosed`. On a quiet session, `read_server_frame()` returns `ErrorCode::Timeout` when `TlsConfig::timeout_ms` (default 10,000 ms) elapses and the session remains open and usable.
 
-During a silent network cut (where the network stops carrying data without closing the TCP connection), sends continue to return success because the write only queues bytes in the local TCP/TLS buffer. A send that returns success does **not** prove that an order or request arrived at the venue; only the venue's reply (such as an order acknowledgement or execution report) does. To detect a silent cut, track the time since the last frame received from the server (heartbeats and `Ping` frames included): if nothing arrives for about three heartbeat intervals (`3 * welcome.heartbeatMs`, about 15 seconds for the default 5,000 ms heartbeat), treat the connection as dead, close the client, and reconnect.
+During a silent network cut (where the network stops carrying data without closing the TCP connection), sends continue to return success because the write only queues bytes in the local TCP/TLS buffer. A send that returns success does **not** prove that an order or request arrived at the venue; only the venue's reply (such as an order acknowledgement or execution report) does. To detect a silent cut, track the time since the last frame received from the server (heartbeats and `Ping` frames included): if nothing arrives for three heartbeat intervals as announced by the server (`3 * welcome.heartbeatMs`; about 3 seconds with the current venue, which announces `1000 ms`), treat the connection as dead, close the client, and reconnect.
 
 The unread server-frame queue is bounded by `max_queue`, which defaults to `xynthex::kDefaultWsMaxQueue` (`4096`) and can be configured via `WsClient::connect(host, port, path, tls_config, max_queue)` or `WsClient::from_stream(stream, max_queue)`. If the application reads more slowly than messages arrive and the queue reaches `max_queue`, `WsClient` clears the queued frames to keep memory bounded, closes the connection, and returns `ErrorCode::SlowConsumer` (`16`) on the next `read_server_frame()` and on every later send. An application that reads continuously will not hit this limit.
 
@@ -415,7 +415,7 @@ int main() {
 
 ### 4. SBE Market Data (`SbeMdClient`)
 
-`SbeMdClient` does not read in the background: after the venue closes a connection, sends keep returning without an error until the application reads the close. During a silent network cut (where the network stops carrying data without closing the TCP connection), `read_message()` returns `ErrorCode::Timeout` while sends keep returning success. A send that returns success does **not** prove that the request arrived at the venue; only the venue's response does. To detect a silent cut, track the elapsed time since any SBE-MD frame was last received from the server (heartbeats included): if nothing arrives for about three heartbeat intervals (`3 * ack->heartbeat_ms`, about 15 seconds for the default 5,000 ms heartbeat), treat the connection as dead, close the client, and reconnect.
+`SbeMdClient` does not read in the background: after the venue closes a connection, sends keep returning without an error until the application reads the close. During a silent network cut (where the network stops carrying data without closing the TCP connection), `read_message()` returns `ErrorCode::Timeout` while sends keep returning success. A send that returns success does **not** prove that the request arrived at the venue; only the venue's response does. To detect a silent cut, track the elapsed time since any SBE-MD frame was last received from the server (heartbeats included): if nothing arrives for three heartbeat intervals as announced by the server (`3 * ack->heartbeat_ms`; about 3 seconds with the current venue, which announces `1000 ms`), treat the connection as dead, close the client, and reconnect.
 
 ```cpp
 #include <xynthex/xynthex.hpp>
@@ -442,7 +442,7 @@ int main() {
 
 ### 5. SBE Order Entry / FIXP (`SbeOeClient`)
 
-Keeping an SBE Order Entry session alive is the application's responsibility: `SbeOeClient` does not spawn a background keepalive thread or read in the background. Because `SbeOeClient` does not read in the background, after the venue closes a connection, sends keep returning without an error until the application reads the close. Likewise, during a silent network cut (where the network stops carrying data without closing the TCP connection), `read_message()` returns `ErrorCode::Timeout` while sends keep returning success. A send that returns success does **not** prove that an order arrived at the venue; only the venue's answer (such as an SBE `OrderAck` or `Fill`) does. To detect a silent cut, track the elapsed time since any FIXP or SBE-OE frame was last received from the server (keepalive heartbeats included): if nothing arrives for about three keepalive intervals (`3 * est->keepalive_interval`, about 90 seconds for the default 30,000 ms keepalive interval), treat the connection as dead, close the client, and reconnect. Call `oe->send_heartbeat()` at least once within the `keepalive_interval` acknowledged in `handshake()` (returned in `est->keepalive_interval`, in milliseconds; default 30,000 ms) whenever no other outbound message is sent; otherwise the server closes the session with `keepalive interval lapsed` after two intervals. `send_heartbeat()` sends a FIXP `Sequence (8)` frame with `next_seq_no()` on an idempotent flow (the default) or `UnsequencedHeartbeat (10)` on an unsequenced flow.
+Keeping an SBE Order Entry session alive is the application's responsibility: `SbeOeClient` does not spawn a background keepalive thread or read in the background. Because `SbeOeClient` does not read in the background, after the venue closes a connection, sends keep returning without an error until the application reads the close. Likewise, during a silent network cut (where the network stops carrying data without closing the TCP connection), `read_message()` returns `ErrorCode::Timeout` while sends keep returning success. A send that returns success does **not** prove that an order arrived at the venue; only the venue's answer (such as an SBE `OrderAck` or `Fill`) does. To detect a silent cut, track the elapsed time since any FIXP or SBE-OE frame was last received from the server (keepalive heartbeats included): if nothing arrives for three keepalive intervals as announced by the server (`3 * est->keepalive_interval`; about 3 seconds with the current venue, which announces `1000 ms` even when the client asks for `5000` or `30000`), treat the connection as dead, close the client, and reconnect. Call `oe->send_heartbeat()` at least once within the `keepalive_interval` acknowledged in `handshake()` (returned in `est->keepalive_interval`, in milliseconds) whenever no other outbound message is sent; otherwise the server closes the session with `keepalive interval lapsed` after two intervals. `send_heartbeat()` sends a FIXP `Sequence (8)` frame with `next_seq_no()` on an idempotent flow (the default) or `UnsequencedHeartbeat (10)` on an unsequenced flow.
 
 ```cpp
 #include <xynthex/xynthex.hpp>
