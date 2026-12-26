@@ -499,6 +499,10 @@ Result<void> WsClient::report_replay_request(uint64_t req_id, uint64_t from) {
 }
 
 Result<void> WsClient::place_trigger(const WsPlaceTrigger& req) {
+  TimeInForce effective_tif = req.tif;
+  if (req.ord_type == OrdType::Limit && effective_tif == TimeInForce::None) {
+    effective_tif = TimeInForce::Gtc;
+  }
   const nlohmann::json msg = {
       {"type", "placeTrigger"},
       {"reqId", std::to_string(req.req_id)},
@@ -511,7 +515,7 @@ Result<void> WsClient::place_trigger(const WsPlaceTrigger& req) {
       {"level", req.level.to_string()},
       {"ordType", ord_type_to_ws(req.ord_type)},
       {"price", req.price.to_string()},
-      {"tif", tif_to_ws(req.tif)},
+      {"tif", tif_to_ws(effective_tif)},
       {"reduceOnly", req.reduce_only},
       {"oco", std::to_string(req.oco)},
   };
