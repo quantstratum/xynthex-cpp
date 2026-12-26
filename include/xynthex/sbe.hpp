@@ -484,6 +484,7 @@ struct SbePlaceTrigger {
   Uint128 price{};
   TimeInForce tif{TimeInForce::Gtc};
   bool reduce_only{false};
+  /// Shared OCO group identifier across sibling legs (0 if none).
   uint64_t oco{0};
 };
 
@@ -609,6 +610,7 @@ struct SbeTriggerAccepted {
   Uint128 price{};
   uint8_t tif{0};
   bool reduce_only{false};
+  /// Shared OCO group identifier across sibling legs (0 if none).
   uint64_t oco{0};
 };
 

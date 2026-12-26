@@ -7,5 +7,6 @@
 #include "xynthex/rest.hpp"
 #include "xynthex/sbe.hpp"
 #include "xynthex/tls.hpp"
+#include "xynthex/trading.hpp"
 #include "xynthex/types.hpp"
 #include "xynthex/ws.hpp"

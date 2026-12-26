@@ -94,6 +94,8 @@ struct WsPlaceTrigger {
   /// serializes as `""` for `OrdType::Market` and `"gtc"` for `OrdType::Limit`.
   TimeInForce tif{TimeInForce::None};
   bool reduce_only{false};
+  /// Shared OCO group identifier across sibling legs (0 if none).
+  /// Manually cancelling one leg does not cancel the other.
   uint64_t oco{0};
 };
 
@@ -191,6 +193,9 @@ class WsClient {
   [[nodiscard]] Result<void> replace_order(const WsReplaceOrder& req);
   [[nodiscard]] Result<void> report_replay_request(uint64_t req_id, uint64_t from);
   [[nodiscard]] Result<void> place_trigger(const WsPlaceTrigger& req);
+  /// Cancel a resting trigger by client order ID. A trigger can only be cancelled
+  /// from the same session that placed it. Manually cancelling one OCO leg does
+  /// not cancel the other leg.
   [[nodiscard]] Result<void> cancel_trigger(uint64_t req_id, uint64_t cl_ord_id);
   [[nodiscard]] Result<void> mass_cancel(uint64_t req_id,
                                          std::optional<uint32_t> instrument = std::nullopt,

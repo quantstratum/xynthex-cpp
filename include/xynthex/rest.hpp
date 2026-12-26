@@ -379,6 +379,8 @@ struct PlaceTriggerBody {
   std::optional<Uint128> price;
   std::optional<TimeInForce> tif;
   bool reduce_only{false};
+  /// Shared OCO group identifier across sibling legs (omit or 0 if none).
+  /// Manually cancelling one leg does not cancel the other.
   std::optional<uint64_t> oco;
 };
 
@@ -452,6 +454,9 @@ class RestClient {
                                                                const ReplaceBody& body) const;
   [[nodiscard]] Result<OrderAnswer> cancel_order_by_client_id(uint64_t cl_ord_id) const;
   [[nodiscard]] Result<OrderAnswer> place_trigger(const PlaceTriggerBody& body) const;
+  /// Cancel a resting trigger by client order ID. A trigger can only be cancelled
+  /// from the same session that placed it. Manually cancelling one OCO leg does
+  /// not cancel the other leg.
   [[nodiscard]] Result<OrderAnswer> cancel_trigger(uint64_t cl_ord_id) const;
   [[nodiscard]] Result<FillsAnswer> fills(
       std::optional<uint64_t> from = std::nullopt,
