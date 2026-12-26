@@ -265,5 +265,78 @@ int main() {
           j2["takeover"] == true);
   }
 
+  // 6. placeTrigger default tif: empty string for market child, "gtc" for limit child
+  {
+    auto mock = std::make_unique<MockStream>();
+    auto* raw_mock = mock.get();
+    auto ws = WsClient::from_stream(std::move(mock));
+
+    // Market child with default tif (not explicitly set): must send "" rather than "gtc".
+    CHECK(ws.place_trigger({
+                 .req_id = 30ULL,
+                 .cl_ord_id = 4001ULL,
+                 .instrument = 1U,
+                 .side = Side::Sell,
+                 .qty = 3ULL,
+                 .source = TriggerSource::Mark,
+                 .op = TriggerOp::AtOrBelow,
+                 .level = Uint128::from_u64(9500ULL),
+                 .ord_type = OrdType::Market,
+             })
+              .has_value());
+
+    // Limit child with default tif (not explicitly set): must send "gtc".
+    CHECK(ws.place_trigger({
+                 .req_id = 31ULL,
+                 .cl_ord_id = 4002ULL,
+                 .instrument = 1U,
+                 .side = Side::Buy,
+                 .qty = 4ULL,
+                 .source = TriggerSource::Last,
+                 .op = TriggerOp::AtOrAbove,
+                 .level = Uint128::from_u64(10500ULL),
+                 .ord_type = OrdType::Limit,
+                 .price = Uint128::from_u64(10550ULL),
+             })
+              .has_value());
+
+    // Limit child with explicit tif: must preserve caller's choice ("ioc").
+    CHECK(ws.place_trigger({
+                 .req_id = 32ULL,
+                 .cl_ord_id = 4003ULL,
+                 .instrument = 1U,
+                 .side = Side::Buy,
+                 .qty = 4ULL,
+                 .source = TriggerSource::Index,
+                 .op = TriggerOp::AtOrAbove,
+                 .level = Uint128::from_u64(10500ULL),
+                 .ord_type = OrdType::Limit,
+                 .price = Uint128::from_u64(10550ULL),
+                 .tif = TimeInForce::Ioc,
+             })
+              .has_value());
+
+    MockStream verifier;
+    verifier.push_rx(raw_mock->tx_bytes());
+
+    auto f1 = read_ws_frame(verifier);
+    CHECK(f1.has_value());
+    auto j1 = nlohmann::json::parse(f1->payload);
+    CHECK(j1["type"] == "placeTrigger" && j1["ordType"] == "market" && j1["price"] == "0" &&
+          j1.contains("tif") && j1["tif"].is_string() && j1["tif"] == "");
+
+    auto f2 = read_ws_frame(verifier);
+    CHECK(f2.has_value());
+    auto j2 = nlohmann::json::parse(f2->payload);
+    CHECK(j2["type"] == "placeTrigger" && j2["ordType"] == "limit" && j2["price"] == "10550" &&
+          j2["tif"] == "gtc");
+
+    auto f3 = read_ws_frame(verifier);
+    CHECK(f3.has_value());
+    auto j3 = nlohmann::json::parse(f3->payload);
+    CHECK(j3["type"] == "placeTrigger" && j3["ordType"] == "limit" && j3["price"] == "10550" &&
+          j3["tif"] == "ioc");
+  }
+
   return 0;
 }

@@ -90,7 +90,9 @@ struct WsPlaceTrigger {
   Uint128 level{};
   OrdType ord_type{OrdType::Limit};
   Uint128 price{};
-  TimeInForce tif{TimeInForce::Gtc};
+  /// Time in force for the child order. Defaults to `TimeInForce::None`, which
+  /// serializes as `""` for `OrdType::Market` and `"gtc"` for `OrdType::Limit`.
+  TimeInForce tif{TimeInForce::None};
   bool reduce_only{false};
   uint64_t oco{0};
 };
