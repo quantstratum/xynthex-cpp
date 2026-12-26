@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 
@@ -32,6 +34,53 @@ constexpr size_t kMaxUnmatchedWsFrames = 4096U;
 
 [[nodiscard]] bool is_rest_rejected(std::string_view outcome) noexcept {
   return outcome == "rejected" || outcome == "refused" || outcome == "error";
+}
+
+[[nodiscard]] bool is_retryable_ingress_full(const Error& err) noexcept {
+  if (err.code != ErrorCode::HttpError) {
+    return false;
+  }
+  if (!err.detail_code.has_value() || *err.detail_code != 503U) {
+    return false;
+  }
+  if (err.message.find("IngressFull") != std::string::npos) {
+    return true;
+  }
+  return err.detail.has_value() && err.detail->find("IngressFull") != std::string::npos;
+}
+
+template <typename Fn>
+[[nodiscard]] auto retry_read_call(const ReadRetryConfig& cfg, Fn&& fn) -> decltype(fn()) {
+  using Clock = std::chrono::steady_clock;
+  const auto start = Clock::now();
+  const auto max_wait = std::chrono::milliseconds(cfg.max_wait_ms);
+  uint32_t delay_ms = cfg.initial_delay_ms == 0U ? 1U : cfg.initial_delay_ms;
+  const uint32_t max_delay_ms = cfg.max_delay_ms < delay_ms ? delay_ms : cfg.max_delay_ms;
+
+  for (;;) {
+    auto res = fn();
+    if (res || !is_retryable_ingress_full(res.error())) {
+      return res;
+    }
+    if (cfg.max_wait_ms == 0U) {
+      return res;
+    }
+    const auto elapsed =
+        std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start);
+    if (elapsed >= max_wait) {
+      return res;
+    }
+    const auto remaining = max_wait - elapsed;
+    const auto sleep_for =
+        std::min<std::chrono::milliseconds>(std::chrono::milliseconds(delay_ms), remaining);
+    if (sleep_for.count() <= 0) {
+      return res;
+    }
+    std::this_thread::sleep_for(sleep_for);
+    if (delay_ms < max_delay_ms) {
+      delay_ms = delay_ms > (max_delay_ms / 2U) ? max_delay_ms : (delay_ms * 2U);
+    }
+  }
 }
 
 [[nodiscard]] std::string format_rest_rejection(const OrderAnswer& ans) {
@@ -356,8 +405,15 @@ Result<std::vector<TriggerTicket>> build_tp_sl_tickets(const TpSlRequest& req) {
 // RestTrading
 // ---------------------------------------------------------------------------
 
-RestTrading::RestTrading(RestClient& client, uint64_t initial_cl_ord_id) noexcept
-    : client_(&client), next_cl_ord_id_(initial_cl_ord_id == 0ULL ? 1ULL : initial_cl_ord_id) {}
+RestTrading::RestTrading(RestClient& client, uint64_t initial_cl_ord_id,
+                         ReadRetryConfig read_retry) noexcept
+    : client_(&client),
+      next_cl_ord_id_(initial_cl_ord_id == 0ULL ? 1ULL : initial_cl_ord_id),
+      read_retry_(read_retry) {}
+
+void RestTrading::set_read_retry(ReadRetryConfig config) noexcept { read_retry_ = config; }
+
+ReadRetryConfig RestTrading::read_retry() const noexcept { return read_retry_; }
 
 uint64_t RestTrading::next_cl_ord_id() noexcept { return next_cl_ord_id_++; }
 
@@ -367,11 +423,11 @@ Result<ClosePositionResult> RestTrading::close_position(uint32_t instrument_id,
                                                         bool split_oversize) {
   PositionsQuery query;
   query.instrument = instrument_id;
-  auto pos_ans = client_->positions(query);
+  auto pos_ans = retry_read_call(read_retry_, [&]() { return client_->positions(query); });
   if (!pos_ans) {
     return std::unexpected(pos_ans.error());
   }
-  auto inst_ans = client_->instruments();
+  auto inst_ans = retry_read_call(read_retry_, [&]() { return client_->instruments(); });
   if (!inst_ans) {
     return std::unexpected(inst_ans.error());
   }
@@ -455,11 +511,11 @@ Result<CloseAllResult> RestTrading::close_all_positions(std::optional<uint32_t> 
                                                         bool split_oversize) {
   PositionsQuery query;
   query.instrument = instrument_filter;
-  auto pos_ans = client_->positions(query);
+  auto pos_ans = retry_read_call(read_retry_, [&]() { return client_->positions(query); });
   if (!pos_ans) {
     return std::unexpected(pos_ans.error());
   }
-  auto inst_ans = client_->instruments();
+  auto inst_ans = retry_read_call(read_retry_, [&]() { return client_->instruments(); });
   if (!inst_ans) {
     return std::unexpected(inst_ans.error());
   }
@@ -518,11 +574,11 @@ Result<CloseAllResult> RestTrading::close_all_positions(std::optional<uint32_t> 
 
 Result<CancelAllResult> RestTrading::cancel_all_orders(std::optional<uint32_t> instrument_filter,
                                                        bool triggers) {
-  auto orders_ans = client_->orders();
+  auto orders_ans = retry_read_call(read_retry_, [&]() { return client_->orders(); });
   if (!orders_ans) {
     return std::unexpected(orders_ans.error());
   }
-  auto sess_ans = client_->session();
+  auto sess_ans = retry_read_call(read_retry_, [&]() { return client_->session(); });
   if (!sess_ans) {
     return std::unexpected(sess_ans.error());
   }

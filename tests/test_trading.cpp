@@ -91,7 +91,8 @@ class MockRestServer {
       }
       srv_.requests.push_back(req);
       const HttpReply rep = srv_.handler_(req);
-      const std::string status_text = rep.status == 200 ? "OK" : "Bad Request";
+      const std::string status_text =
+          rep.status == 200 ? "OK" : (rep.status == 503 ? "Service Unavailable" : "Bad Request");
       const std::string http = "HTTP/1.1 " + std::to_string(rep.status) + " " + status_text +
                                "\r\nContent-Type: application/json\r\nContent-Length: " +
                                std::to_string(rep.body.size()) + "\r\n\r\n" + rep.body;
@@ -824,11 +825,96 @@ void test_ws_trading() {
   }
 }
 
+void test_rest_read_retry() {
+  // 1. 503 IngressFull:hub on GET /api/v1/positions followed by 200 succeeds.
+  {
+    size_t positions_calls = 0U;
+    MockRestServer srv([&](const CapturedHttpRequest& req) -> HttpReply {
+      if (req.method == "GET" && req.path.starts_with("/api/v1/positions")) {
+        ++positions_calls;
+        if (positions_calls <= 2U) {
+          return {503, R"({"reason":"IngressFull:hub"})"};
+        }
+        return {200,
+                R"({"seq":"1","t":"100","positions":[)"
+                R"({"positionId":"p1","instrument":1,"lots":"10","basis":"0","realised":"0","fees":"0","funding":"0"}]})"};
+      }
+      if (req.method == "GET" && req.path == "/api/v1/instruments") {
+        return {200,
+                R"({"defSeq":"1","feedSeq":"1","releaseT":"100","instruments":[)"
+                R"({"instrument":1,"symbol":"XYZ-PERP","kind":"perp","minQty":"1","maxQty":"100"}]})"};
+      }
+      if (req.method == "POST" && req.path == "/api/v1/orders") {
+        return {200, R"({"outcome":"accepted","orderId":"7701","status":"filled"})"};
+      }
+      return {404, R"({"reason":"unexpected"})"};
+    });
+
+    auto rest = srv.make_client();
+    RestTrading trading(rest, 100ULL,
+                        ReadRetryConfig{.max_wait_ms = 500U, .initial_delay_ms = 5U, .max_delay_ms = 20U});
+    auto res = trading.close_all_positions();
+    CHECK(res.has_value());
+    CHECK(positions_calls == 3U);
+    CHECK(res->sent.size() == 1U);
+    CHECK(res->sent[0].order_id.has_value() && *res->sent[0].order_id == 7701ULL);
+  }
+
+  // 2. Persistent 503 IngressFull:hub exhausts retries and preserves status 503 and reason.
+  {
+    size_t positions_calls = 0U;
+    MockRestServer srv([&](const CapturedHttpRequest& req) -> HttpReply {
+      if (req.method == "GET" && req.path.starts_with("/api/v1/positions")) {
+        ++positions_calls;
+        return {503, R"({"reason":"IngressFull:hub"})"};
+      }
+      return {404, R"({"reason":"unexpected"})"};
+    });
+
+    auto rest = srv.make_client();
+    RestTrading trading(rest);
+    trading.set_read_retry(
+        ReadRetryConfig{.max_wait_ms = 35U, .initial_delay_ms = 5U, .max_delay_ms = 15U});
+    CHECK(trading.read_retry().max_wait_ms == 35U);
+
+    auto res = trading.close_all_positions();
+    CHECK(!res.has_value());
+    CHECK(positions_calls >= 2U);
+    CHECK(res.error().code == ErrorCode::HttpError);
+    CHECK(res.error().detail_code.has_value() && *res.error().detail_code == 503U);
+    CHECK(res.error().message.find("IngressFull:hub") != std::string::npos);
+  }
+
+  // 3. 503 IngressFull:hub on POST /api/v1/orders is NEVER retried (request count == 1).
+  {
+    size_t post_order_calls = 0U;
+    MockRestServer srv([&](const CapturedHttpRequest& req) -> HttpReply {
+      if (req.method == "POST" && req.path == "/api/v1/orders") {
+        ++post_order_calls;
+        return {503, R"({"reason":"IngressFull:hub"})"};
+      }
+      return {404, R"({"reason":"unexpected"})"};
+    });
+
+    auto rest = srv.make_client();
+    RestTrading trading(rest, 200ULL,
+                        ReadRetryConfig{.max_wait_ms = 500U, .initial_delay_ms = 5U, .max_delay_ms = 20U});
+    const auto perp = make_inst(1U, "XYZ-PERP", "perp", 1ULL, 100ULL);
+    auto res = trading.close_position(make_pos(1U, 10), &perp);
+    CHECK(res.has_value());
+    CHECK(post_order_calls == 1U);
+    CHECK(res->sent.empty());
+    CHECK(res->failures.size() == 1U);
+    CHECK(res->failures[0].reason.find("IngressFull:hub") != std::string::npos);
+  }
+}
+
 }  // namespace
 
 int main() {
   test_pure_planners();
   test_rest_close_and_cancel();
+  test_rest_read_retry();
   test_rest_triggers();
   test_ws_trading();
   return 0;
