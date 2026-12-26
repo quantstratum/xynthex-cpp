@@ -30,6 +30,16 @@ class ByteStream {
 
   /// Gracefully close the stream.
   virtual void close() noexcept = 0;
+
+  /// Return the underlying POSIX socket file descriptor if this stream is backed by a
+  /// pollable socket, or -1 for in-memory streams.
+  [[nodiscard]] virtual int poll_fd() const noexcept { return -1; }
+
+  /// Return true if buffered bytes are already available without waiting on the socket.
+  [[nodiscard]] virtual bool has_pending_read() const noexcept { return false; }
+
+  /// Return the configured read timeout in milliseconds, or 0 if unbounded.
+  [[nodiscard]] virtual uint32_t read_timeout_ms() const noexcept { return 0; }
 };
 
 /// TLS connection configuration.
@@ -58,6 +68,10 @@ class TlsStream final : public ByteStream {
   [[nodiscard]] Result<size_t> read_some(std::span<uint8_t> buf) override;
   [[nodiscard]] Result<void> write_all(std::span<const uint8_t> buf) override;
   void close() noexcept override;
+
+  [[nodiscard]] int poll_fd() const noexcept override;
+  [[nodiscard]] bool has_pending_read() const noexcept override;
+  [[nodiscard]] uint32_t read_timeout_ms() const noexcept override;
 
   [[nodiscard]] bool is_open() const noexcept;
 

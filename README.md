@@ -2,7 +2,7 @@
 
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![Release](https://img.shields.io/github/v/release/quantstratum/xynthex-cpp)](https://github.com/quantstratum/xynthex-cpp/releases)
-[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.61-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.61)
+[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.62-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.62)
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-blue.svg)](./CMakeLists.txt)
 [![CMake](https://img.shields.io/badge/cmake-4%2B-064F8C.svg)](./CMakeLists.txt)
 [![Stars](https://img.shields.io/github/stars/quantstratum/xynthex-cpp.svg)](https://github.com/quantstratum/xynthex-cpp/stargazers)
@@ -22,7 +22,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 | `xynthex-cpp` | Xynthex Server | OpenAPI | SBE Schema | FIX 4.4 |
 |---|---|---|---|---|
-| `0.8.x` | `1.2.61` | `1.2.61` (24 trading + 12 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
+| `0.8.x` | `1.2.62` | `1.2.62` (24 trading + 12 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.7.x` | `1.2.61` | `1.2.61` (24 trading + 12 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.6.x` | `1.2.37` | `1.2.37` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.5.x` | `1.2.20` | `1.2.20` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
@@ -33,7 +33,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 ## Key Features
 
-- **Account & API Key Management + All Five Xynthex TLS Gateways (Xynthex v1.2.61)**:
+- **Account & API Key Management + All Five Xynthex TLS Gateways (Xynthex v1.2.62)**:
   - **Account & Auth API** (`xynthex::AuthClient`, `xynthex::bootstrap_guest`): Synchronous HTTP/1.1 (`GET`/`POST`/`PATCH`/`DELETE`) over TLS for `/auth/health`, `/auth/config`, `/auth/openapi.json`, temporary guest onboarding (`create_guest()`, `logout()`), account preferences (`me()`, `update_account()`), test fund deposits (`deposit()` with client-side `0..=10^15` quanta validation), scoped API key lifecycle (`list_api_keys()`, `create_api_key()`, `revoke_api_key(id, allow_self)`), short-lived web gateway tokens (`gateway_token()`), and one-call `bootstrap_guest()` orchestration returning an active `AuthClient`, `UserView`, `CreatedApiKey`, and ready-to-use `RestClient`.
   - **REST API** (`xynthex::RestClient`): Synchronous HTTP/1.1 (`GET`/`POST`/`PUT`/`DELETE`) over TLS for `/auth/config`, `/api/v1/status`, `/api/v1/run`, paginated run history (`runs()` -> `GET /api/v1/runs`), instrument definitions (`InstrumentsAnswer::run_id`), L2 order books, trades, candles, reference data, marks, funding, equity, account summary (`account()`, including `ClosedTotals` via `collateral.closed`, `previous_run`, and `SettledRow::at_run_start`), paginated/filtered open positions (`positions()`, `position()` with optional Greeks), full REST order entry (place by `instrument` or `symbol`, replace/cancel/query by order ID or client order ID, mass cancel), triggers (list/place/cancel), fills (`fills(from, limit, adl, run_id)` with `FillsAnswer::run_id`), and session management.
   - **WebSocket** (`xynthex::WsClient`): Full RFC 6455 client over WSS with SHA-1/Base64 handshake verification, automatic `Ping`/`Pong` handling, market data and account subscriptions, session management with optional session takeover (`open_session(..., takeover = true)` / `sessionClosed` with `closeReason: "takenOver"`), order management (`postOnly`/`reduceOnly`), mass cancel (`massCancel`/`massCancelReport`/`massCancelRejected`), triggers, and report replay.
@@ -46,7 +46,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
   - All fallible wire operations return `xynthex::Result<T>` (`std::expected<T, Error>`) carrying a categorized `ErrorCode`, human-readable message, optional numeric `detail_code`, and optional REST error `param` / `detail`, with zero exceptions on protocol wire paths.
   - Strictly clean builds enforced by `-Wall -Wextra -Wpedantic -Werror` across both library targets and unit tests.
 - **RAII OpenSSL 3 TLS Transport**:
-  - `xynthex::TlsStream` wraps POSIX TCP sockets and OpenSSL 3 behind a movable, non-copyable RAII handle with SNI, hostname verification, configurable CA bundle, and socket timeouts.
+  - `xynthex::TlsStream` wraps POSIX TCP sockets and OpenSSL 3 behind a movable, non-copyable RAII handle with SNI, hostname verification, configurable CA bundle, and socket timeouts (`TlsConfig::timeout_ms`, default `10000` ms). When a read on a quiet session reaches `TlsConfig::timeout_ms`, `TlsStream`, `FixClient`, `WsClient`, `SbeOeClient`, and `SbeMdClient` return `ErrorCode::Timeout` (`15`) rather than `ErrorCode::TlsError`, keeping the connection open and usable for subsequent reads and writes.
   - All clients consume the abstract `xynthex::ByteStream` interface, enabling deterministic in-memory unit testing without network I/O.
 - **Exact Wire Numerics (Zero `double` Arithmetic)**:
   - Fixed-width `Uint128` (`Ticks128`), `Int128` (`Quanta128`), and `Dec128` (128-bit signed mantissa + `uint8_t` scale) preserve bit-exact prices, quantities, cash balances, fees, and Greeks with zero floating-point conversion or rounding drift.
@@ -179,14 +179,14 @@ sudo apt-get install -y build-essential cmake ninja-build libssl-dev nlohmann-js
 brew install cmake ninja openssl@3 nlohmann-json
 ```
 
-### Option 1: CMake `FetchContent` (Recommended, pinned to `v0.8.0`)
+### Option 1: CMake `FetchContent` (Recommended, pinned to `v0.8.1`)
 
 ```cmake
 include(FetchContent)
 FetchContent_Declare(
   xynthex_cpp
   GIT_REPOSITORY https://github.com/quantstratum/xynthex-cpp.git
-  GIT_TAG v0.8.0
+  GIT_TAG v0.8.1
   GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(xynthex_cpp)
@@ -198,7 +198,7 @@ target_link_libraries(my_strategy PRIVATE xynthex::xynthex)
 
 ```sh
 git submodule add https://github.com/quantstratum/xynthex-cpp.git third_party/xynthex-cpp
-git -C third_party/xynthex-cpp checkout v0.8.0
+git -C third_party/xynthex-cpp checkout v0.8.1
 ```
 
 Then in your `CMakeLists.txt`:
@@ -327,6 +327,8 @@ int main() {
 ```
 
 ### 2. WebSocket Market Data & Order Entry (`WsClient`)
+
+The venue closes any WebSocket that does not answer a `Ping` with a `Pong` within three heartbeat intervals (`HeartbeatTimeout`; the interval is reported in `welcome.heartbeatMs`). On real TLS sockets, `WsClient` runs a background reader thread that automatically replies `Pong` to incoming `Ping` frames even when the application is not calling `read_server_frame()`, queues decoded server frames for `read_server_frame()`, and marks the session closed as soon as the peer sends a `Close` frame or drops the connection so subsequent sends return `ErrorCode::ConnectionClosed`. On a quiet session, `read_server_frame()` returns `ErrorCode::Timeout` when `TlsConfig::timeout_ms` (default 10,000 ms) elapses and the session remains open and usable.
 
 ```cpp
 #include <xynthex/xynthex.hpp>

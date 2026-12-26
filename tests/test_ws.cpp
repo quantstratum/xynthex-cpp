@@ -3,9 +3,19 @@
 #include "mock_stream.hpp"
 #include "xynthex/ws.hpp"
 
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <cstring>
 #include "test_assert.hpp"
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace xynthex;
@@ -336,6 +346,236 @@ int main() {
     auto j3 = nlohmann::json::parse(f3->payload);
     CHECK(j3["type"] == "placeTrigger" && j3["ordType"] == "limit" && j3["price"] == "10550" &&
           j3["tif"] == "ioc");
+  }
+
+  // 7. Xynthex 1.2.62: error frame exposes optional reqId and clOrdId
+  {
+    auto mock = std::make_unique<MockStream>();
+    const std::string err_json =
+        R"({"type":"error","reason":"InvalidPrice","reqId":"77","clOrdId":"8801"})";
+    mock->push_rx(encode_ws_frame(
+        WsOpcode::Text,
+        std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(err_json.data()), err_json.size()),
+        false));
+
+    auto ws = WsClient::from_stream(std::move(mock));
+    auto frame = ws.read_server_frame();
+    CHECK(frame.has_value());
+    CHECK(frame->kind == WsServerFrameKind::Error);
+    CHECK(frame->req_id.has_value() && *frame->req_id == "77");
+    CHECK(frame->cl_ord_id.has_value() && *frame->cl_ord_id == "8801");
+    CHECK(frame->payload["reason"] == "InvalidPrice");
+    CHECK(frame->payload["reqId"] == "77");
+    CHECK(frame->payload["clOrdId"] == "8801");
+  }
+
+  // 8. Issue #9 & #10: pollable socket WsClient answers Pings in background while idle,
+  //    delivers subsequent new_order, propagates ErrorCode::Timeout on quiet reads, and
+  //    rejects sends after the server closes the connection.
+  {
+    class SocketStream final : public ByteStream {
+     public:
+      SocketStream(int fd, uint32_t timeout_ms) : fd_(fd), timeout_ms_(timeout_ms) {
+        if (timeout_ms_ > 0U) {
+          timeval tv{};
+          tv.tv_sec = static_cast<time_t>(timeout_ms_ / 1000U);
+          tv.tv_usec = static_cast<suseconds_t>((timeout_ms_ % 1000U) * 1000U);
+          (void)::setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+          (void)::setsockopt(fd_, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        }
+      }
+
+      ~SocketStream() override { close(); }
+
+      Result<void> read_exact(std::span<uint8_t> buf) override {
+        size_t off = 0;
+        while (off < buf.size()) {
+          auto n = read_some(buf.subspan(off));
+          if (!n) return std::unexpected(n.error());
+          if (*n == 0U) {
+            return std::unexpected(Error::make(ErrorCode::ConnectionClosed, "socket eof"));
+          }
+          off += *n;
+        }
+        return {};
+      }
+
+      Result<size_t> read_some(std::span<uint8_t> buf) override {
+        if (fd_ < 0) {
+          return std::unexpected(Error::make(ErrorCode::ConnectionClosed, "socket closed"));
+        }
+        const ssize_t rc = ::recv(fd_, buf.data(), buf.size(), 0);
+        if (rc > 0) return static_cast<size_t>(rc);
+        if (rc == 0) return 0U;
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ETIMEDOUT) {
+          return std::unexpected(Error::make(ErrorCode::Timeout, "socket read timed out"));
+        }
+        return std::unexpected(
+            Error::make(ErrorCode::IoError, std::string("recv failed: ") + std::strerror(errno)));
+      }
+
+      Result<void> write_all(std::span<const uint8_t> buf) override {
+        if (fd_ < 0) {
+          return std::unexpected(Error::make(ErrorCode::ConnectionClosed, "socket closed"));
+        }
+        size_t off = 0;
+        while (off < buf.size()) {
+          const ssize_t rc = ::send(fd_, buf.data() + off, buf.size() - off, 0);
+          if (rc <= 0) {
+            return std::unexpected(Error::make(ErrorCode::ConnectionClosed, "socket send failed"));
+          }
+          off += static_cast<size_t>(rc);
+        }
+        return {};
+      }
+
+      void close() noexcept override {
+        if (fd_ >= 0) {
+          (void)::close(fd_);
+          fd_ = -1;
+        }
+      }
+
+      int poll_fd() const noexcept override { return fd_; }
+      uint32_t read_timeout_ms() const noexcept override { return timeout_ms_; }
+
+     private:
+      int fd_{-1};
+      uint32_t timeout_ms_{0};
+    };
+
+    // 8a. Server pings 5 times (closes if 3 pongs missed). Client does NOT read while idle,
+    //     then sends new_order and receives orderAccepted; also verifies quiet Timeout recovery.
+    {
+      int fds[2] = {-1, -1};
+      CHECK(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+
+      std::atomic<int> pongs_received{0};
+      std::atomic<bool> order_received{false};
+      std::atomic<bool> server_closed_for_timeout{false};
+
+      std::thread server([&, srv_fd = fds[1]]() {
+        SocketStream srv(srv_fd, 500U);
+        int missed = 0;
+        for (int i = 0; i < 5; ++i) {
+          const std::string payload = "ping-" + std::to_string(i);
+          const auto ping = encode_ws_frame(
+              WsOpcode::Ping,
+              std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(payload.data()),
+                                       payload.size()),
+              false);
+          if (!srv.write_all(ping)) return;
+          auto reply = read_ws_frame(srv);
+          if (reply.has_value() && reply->opcode == WsOpcode::Pong &&
+              std::string(reinterpret_cast<const char*>(reply->payload.data()),
+                          reply->payload.size()) == payload) {
+            pongs_received.fetch_add(1, std::memory_order_release);
+            missed = 0;
+          } else {
+            ++missed;
+            if (missed >= 3) {
+              server_closed_for_timeout.store(true, std::memory_order_release);
+              (void)srv.write_all(encode_ws_frame(WsOpcode::Close, {}, false));
+              srv.close();
+              return;
+            }
+          }
+          std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+
+        // Wait for the client's newOrder frame after the idle period.
+        auto order_frame = read_ws_frame(srv);
+        if (order_frame.has_value() && order_frame->opcode == WsOpcode::Text) {
+          auto j = nlohmann::json::parse(order_frame->payload);
+          if (j["type"] == "newOrder" && j["clOrdId"] == "5555") {
+            order_received.store(true, std::memory_order_release);
+            // Pause briefly so the client's first read_server_frame() can observe Timeout.
+            std::this_thread::sleep_for(std::chrono::milliseconds(180));
+            const std::string acc =
+                R"({"type":"orderAccepted","orderId":"7001","clOrdId":"5555","instrument":1})";
+            (void)srv.write_all(encode_ws_frame(
+                WsOpcode::Text,
+                std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(acc.data()), acc.size()),
+                false));
+          }
+        }
+        // Keep socket open briefly until client reads, then close.
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        srv.close();
+      });
+
+      auto ws = WsClient::from_stream(std::make_unique<SocketStream>(fds[0], 100U));
+
+      // Stay completely idle (no read_server_frame calls) while server sends 5 pings.
+      for (int wait = 0; wait < 100 && pongs_received.load(std::memory_order_acquire) < 5; ++wait) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+      CHECK(!server_closed_for_timeout.load(std::memory_order_acquire));
+      CHECK(pongs_received.load(std::memory_order_acquire) == 5);
+
+      // Send an order after the idle period: must succeed and arrive at the server.
+      CHECK(ws.new_order({
+                   .req_id = 55ULL,
+                   .cl_ord_id = 5555ULL,
+                   .instrument = 1U,
+                   .side = Side::Buy,
+                   .qty = 3ULL,
+                   .ord_type = OrdType::Limit,
+                   .price = Uint128::from_u64(10000ULL),
+                   .tif = TimeInForce::Gtc,
+               })
+                .has_value());
+
+      // Quiet read_server_frame() returns ErrorCode::Timeout, then next read returns orderAccepted.
+      auto quiet = ws.read_server_frame();
+      CHECK(!quiet.has_value() && quiet.error().code == ErrorCode::Timeout);
+
+      auto acc = ws.read_server_frame();
+      CHECK(acc.has_value());
+      CHECK(acc->kind == WsServerFrameKind::OrderAccepted);
+      CHECK(acc->payload["orderId"] == "7001");
+      CHECK(order_received.load(std::memory_order_acquire));
+
+      ws.close();
+      server.join();
+    }
+
+    // 8b. Server closes the connection while client is idle: next send must return an error.
+    {
+      int fds[2] = {-1, -1};
+      CHECK(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+
+      auto ws = WsClient::from_stream(std::make_unique<SocketStream>(fds[0], 100U));
+
+      // Server sends Close frame and closes its end.
+      {
+        SocketStream srv(fds[1], 500U);
+        CHECK(srv.write_all(encode_ws_frame(WsOpcode::Close, {}, false)).has_value());
+        srv.close();
+      }
+
+      // Give background reader a moment to process the Close frame.
+      std::this_thread::sleep_for(std::chrono::milliseconds(60));
+
+      auto send_res = ws.new_order({
+          .req_id = 99ULL,
+          .cl_ord_id = 9999ULL,
+          .instrument = 1U,
+          .side = Side::Buy,
+          .qty = 1ULL,
+          .ord_type = OrdType::Limit,
+          .price = Uint128::from_u64(10000ULL),
+          .tif = TimeInForce::Gtc,
+      });
+      CHECK(!send_res.has_value());
+      CHECK(send_res.error().code == ErrorCode::ConnectionClosed);
+
+      auto read_res = ws.read_server_frame();
+      CHECK(!read_res.has_value());
+      CHECK(read_res.error().code == ErrorCode::ConnectionClosed);
+
+      ws.close();
+    }
   }
 
   return 0;

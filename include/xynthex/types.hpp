@@ -11,7 +11,7 @@
 namespace xynthex {
 
 /// Target Xynthex server release that this client version is built and verified against.
-inline constexpr std::string_view kXynthexServerVersion = "1.2.61";
+inline constexpr std::string_view kXynthexServerVersion = "1.2.62";
 
 /// Categorized error codes returned by all xynthex-cpp operations.
 enum class ErrorCode : uint16_t {
@@ -29,6 +29,7 @@ enum class ErrorCode : uint16_t {
   AuthRejected = 12,
   ServerRejected = 13,
   Unsupported = 14,
+  Timeout = 15,
 };
 
 /// Typed error value carried by Result<T>.

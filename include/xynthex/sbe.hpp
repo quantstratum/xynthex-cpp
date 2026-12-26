@@ -177,6 +177,14 @@ using FixpMessage =
 [[nodiscard]] std::vector<uint8_t> encode_fixp_finished_receiving(const FixpFinishedReceiving& msg);
 [[nodiscard]] Result<FixpMessage> decode_fixp_message(std::span<const uint8_t> sbe_bytes);
 
+/// Human-readable name for a FIXP NegotiationReject code (schema 2748), or the
+/// decimal code string when the code is unknown.
+[[nodiscard]] std::string fixp_negotiation_reject_name(uint8_t code);
+
+/// Human-readable name for a FIXP EstablishmentReject code (schema 2748), or the
+/// decimal code string when the code is unknown.
+[[nodiscard]] std::string fixp_establishment_reject_name(uint8_t code);
+
 // ============================================================================
 // SBE-MD Templates (Schema 22617, Version 4, IDs 1..24)
 // ============================================================================
@@ -699,6 +707,7 @@ class SbeMdClient {
   [[nodiscard]] Result<void> send_raw(std::span<const uint8_t> sbe_payload);
 
   std::unique_ptr<ByteStream> stream_;
+  std::vector<uint8_t> rx_buffer_;
 };
 
 /// SBE Order Entry / FIXP client (SOFH framing over TLS, port 9879).
@@ -742,6 +751,7 @@ class SbeOeClient {
   [[nodiscard]] Result<void> send_raw(std::span<const uint8_t> sbe_payload);
 
   std::unique_ptr<ByteStream> stream_;
+  std::vector<uint8_t> rx_buffer_;
   SessionUuid session_id_{};
   FixpFlowType flow_{FixpFlowType::Idempotent};
   uint64_t next_seq_no_{1ULL};

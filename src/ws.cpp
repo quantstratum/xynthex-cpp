@@ -8,10 +8,20 @@
 #include <openssl/rand.h>
 #include <openssl/sha.h>
 
+#include <poll.h>
+
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
+#include <cerrno>
+#include <chrono>
+#include <condition_variable>
+#include <cstring>
+#include <deque>
+#include <mutex>
 #include <string>
+#include <thread>
 
 namespace xynthex {
 namespace {
@@ -44,6 +54,123 @@ std::string to_lower_ascii(std::string_view sv) {
     out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
   }
   return out;
+}
+
+Result<void> fill_ws_rx_buffer(ByteStream& stream, std::vector<uint8_t>& rx_buf, size_t needed) {
+  std::array<uint8_t, 4096U> tmp{};
+  while (rx_buf.size() < needed) {
+    const size_t remaining = needed - rx_buf.size();
+    const size_t want = std::min(remaining, tmp.size());
+    auto n = stream.read_some(std::span<uint8_t>(tmp.data(), want));
+    if (!n) {
+      return std::unexpected(n.error());
+    }
+    if (*n == 0U) {
+      return std::unexpected(
+          Error::make(ErrorCode::ConnectionClosed, "unexpected eof while reading websocket stream"));
+    }
+    rx_buf.insert(rx_buf.end(), tmp.begin(), tmp.begin() + static_cast<std::ptrdiff_t>(*n));
+  }
+  return {};
+}
+
+Result<WsFrame> read_ws_frame_buffered(ByteStream& stream, std::vector<uint8_t>& rx_buf,
+                                       size_t max_payload = 4U * 1024U * 1024U) {
+  if (auto ok = fill_ws_rx_buffer(stream, rx_buf, 2U); !ok) {
+    return std::unexpected(ok.error());
+  }
+
+  const uint8_t b0 = rx_buf[0];
+  const uint8_t b1 = rx_buf[1];
+  const bool fin = (b0 & 0x80U) != 0U;
+  const auto opcode = static_cast<WsOpcode>(b0 & 0x0FU);
+  const bool masked = (b1 & 0x80U) != 0U;
+  uint64_t payload_len = static_cast<uint64_t>(b1 & 0x7FU);
+  size_t header_len = 2U;
+
+  if (payload_len == 126U) {
+    header_len += 2U;
+    if (auto ok = fill_ws_rx_buffer(stream, rx_buf, header_len); !ok) {
+      return std::unexpected(ok.error());
+    }
+    payload_len = (static_cast<uint64_t>(rx_buf[2]) << 8U) | static_cast<uint64_t>(rx_buf[3]);
+  } else if (payload_len == 127U) {
+    header_len += 8U;
+    if (auto ok = fill_ws_rx_buffer(stream, rx_buf, header_len); !ok) {
+      return std::unexpected(ok.error());
+    }
+    payload_len = 0U;
+    for (size_t i = 0U; i < 8U; ++i) {
+      payload_len = (payload_len << 8U) | static_cast<uint64_t>(rx_buf[2U + i]);
+    }
+  }
+
+  if (payload_len > max_payload) {
+    return std::unexpected(
+        Error::make(ErrorCode::FrameTooLarge, "websocket frame payload exceeds limit"));
+  }
+
+  const size_t mask_offset = header_len;
+  if (masked) {
+    header_len += 4U;
+  }
+  const size_t total_len = header_len + static_cast<size_t>(payload_len);
+  if (auto ok = fill_ws_rx_buffer(stream, rx_buf, total_len); !ok) {
+    return std::unexpected(ok.error());
+  }
+
+  WsFrame frame;
+  frame.fin = fin;
+  frame.opcode = opcode;
+  frame.payload.assign(rx_buf.begin() + static_cast<std::ptrdiff_t>(header_len),
+                       rx_buf.begin() + static_cast<std::ptrdiff_t>(total_len));
+  if (masked) {
+    std::array<uint8_t, 4> mask_key = {rx_buf[mask_offset], rx_buf[mask_offset + 1U],
+                                       rx_buf[mask_offset + 2U], rx_buf[mask_offset + 3U]};
+    for (size_t i = 0U; i < frame.payload.size(); ++i) {
+      frame.payload[i] = static_cast<uint8_t>(frame.payload[i] ^ mask_key[i & 3U]);
+    }
+  }
+
+  rx_buf.erase(rx_buf.begin(), rx_buf.begin() + static_cast<std::ptrdiff_t>(total_len));
+  return frame;
+}
+
+std::optional<std::string> extract_optional_id(const nlohmann::json& obj, const char* key) {
+  auto it = obj.find(key);
+  if (it == obj.end() || it->is_null()) {
+    return std::nullopt;
+  }
+  if (it->is_string()) {
+    return it->get<std::string>();
+  }
+  if (it->is_number_unsigned()) {
+    return std::to_string(it->get<uint64_t>());
+  }
+  if (it->is_number_integer()) {
+    return std::to_string(it->get<int64_t>());
+  }
+  return std::nullopt;
+}
+
+Result<WsServerFrame> parse_ws_server_frame(std::string_view assembled) {
+  try {
+    nlohmann::json parsed = nlohmann::json::parse(assembled);
+    if (!parsed.is_object() || !parsed.contains("type") || !parsed["type"].is_string()) {
+      return std::unexpected(
+          Error::make(ErrorCode::ParseError, "server ws json frame missing string type"));
+    }
+    WsServerFrame out;
+    out.type = parsed["type"].get<std::string>();
+    out.kind = ws_server_frame_kind(out.type);
+    out.req_id = extract_optional_id(parsed, "reqId");
+    out.cl_ord_id = extract_optional_id(parsed, "clOrdId");
+    out.payload = std::move(parsed);
+    return out;
+  } catch (const std::exception& ex) {
+    return std::unexpected(
+        Error::make(ErrorCode::ParseError, std::string("ws json parse error: ") + ex.what()));
+  }
 }
 
 }  // namespace
@@ -206,7 +333,172 @@ WsServerFrameKind ws_server_frame_kind(std::string_view type_name) noexcept {
   return WsServerFrameKind::Unknown;
 }
 
-WsClient::WsClient(std::unique_ptr<ByteStream> stream) noexcept : stream_(std::move(stream)) {}
+struct WsClient::Impl {
+  std::unique_ptr<ByteStream> stream;
+  std::vector<uint8_t> rx_buf;
+  std::string assembled;
+  uint32_t read_timeout_ms{0};
+  std::mutex io_mutex;
+  std::mutex queue_mutex;
+  std::condition_variable queue_cv;
+  std::deque<Result<WsServerFrame>> queue;
+  std::optional<Error> terminal_error;
+  std::atomic<bool> closed{false};
+  std::atomic<bool> stop{false};
+  bool background_active{false};
+  std::thread reader_thread;
+
+  explicit Impl(std::unique_ptr<ByteStream> s) : stream(std::move(s)) {
+    if (stream != nullptr) {
+      read_timeout_ms = stream->read_timeout_ms();
+      if (stream->poll_fd() >= 0) {
+        background_active = true;
+        reader_thread = std::thread([this]() { reader_loop(); });
+      }
+    } else {
+      closed.store(true, std::memory_order_release);
+    }
+  }
+
+  ~Impl() { close(); }
+
+  void record_terminal_error(Error err) {
+    closed.store(true, std::memory_order_release);
+    {
+      std::lock_guard<std::mutex> qlock(queue_mutex);
+      if (!terminal_error.has_value()) {
+        terminal_error = std::move(err);
+      }
+    }
+    queue_cv.notify_all();
+  }
+
+  void reader_loop() {
+    while (!stop.load(std::memory_order_acquire)) {
+      bool ready = false;
+      int fd = -1;
+      {
+        std::lock_guard<std::mutex> io_lock(io_mutex);
+        if (stream == nullptr || closed.load(std::memory_order_acquire)) {
+          break;
+        }
+        if (!rx_buf.empty() || stream->has_pending_read()) {
+          ready = true;
+        } else {
+          fd = stream->poll_fd();
+        }
+      }
+
+      if (!ready) {
+        if (fd < 0) {
+          break;
+        }
+        pollfd pfd{};
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        const int prc = ::poll(&pfd, 1, 25);
+        if (prc == 0) {
+          continue;
+        }
+        if (prc < 0) {
+          if (errno == EINTR) {
+            continue;
+          }
+          record_terminal_error(Error::make(
+              ErrorCode::IoError, std::string("ws poll failed: ") + std::strerror(errno)));
+          break;
+        }
+        if ((pfd.revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) == 0) {
+          continue;
+        }
+      }
+
+      std::optional<std::string> completed_text;
+      {
+        std::lock_guard<std::mutex> io_lock(io_mutex);
+        if (stop.load(std::memory_order_acquire) || stream == nullptr ||
+            closed.load(std::memory_order_acquire)) {
+          break;
+        }
+        auto frame = read_ws_frame_buffered(*stream, rx_buf);
+        if (!frame) {
+          if (frame.error().code == ErrorCode::Timeout) {
+            continue;
+          }
+          record_terminal_error(frame.error());
+          break;
+        }
+        if (frame->opcode == WsOpcode::Ping) {
+          const auto pong = encode_ws_frame(WsOpcode::Pong, frame->payload, true, random_mask_key());
+          auto wr = stream->write_all(pong);
+          if (!wr) {
+            record_terminal_error(wr.error());
+            break;
+          }
+          continue;
+        }
+        if (frame->opcode == WsOpcode::Pong) {
+          continue;
+        }
+        if (frame->opcode == WsOpcode::Close) {
+          record_terminal_error(
+              Error::make(ErrorCode::ConnectionClosed, "server sent websocket close frame"));
+          break;
+        }
+        if (frame->opcode == WsOpcode::Text || frame->opcode == WsOpcode::Continuation) {
+          assembled.append(reinterpret_cast<const char*>(frame->payload.data()),
+                           frame->payload.size());
+          if (frame->fin) {
+            completed_text = std::move(assembled);
+            assembled.clear();
+          }
+          // Release io_mutex before JSON parse + queue push.
+        } else {
+          std::lock_guard<std::mutex> qlock(queue_mutex);
+          queue.push_back(
+              std::unexpected(Error::make(ErrorCode::ProtocolError, "unexpected websocket opcode")));
+          queue_cv.notify_one();
+          continue;
+        }
+      }
+
+      if (completed_text.has_value()) {
+        auto parsed = parse_ws_server_frame(*completed_text);
+        {
+          std::lock_guard<std::mutex> qlock(queue_mutex);
+          queue.push_back(std::move(parsed));
+        }
+        queue_cv.notify_one();
+      }
+    }
+  }
+
+  void close() noexcept {
+    stop.store(true, std::memory_order_release);
+    queue_cv.notify_all();
+    if (reader_thread.joinable()) {
+      reader_thread.join();
+    }
+    std::lock_guard<std::mutex> io_lock(io_mutex);
+    if (stream != nullptr) {
+      if (!closed.load(std::memory_order_acquire)) {
+        const auto close_frame = encode_ws_frame(WsOpcode::Close, {}, true, random_mask_key());
+        (void)stream->write_all(close_frame);
+      }
+      closed.store(true, std::memory_order_release);
+      stream->close();
+      stream.reset();
+    }
+  }
+};
+
+WsClient::WsClient(std::unique_ptr<ByteStream> stream)
+    : impl_(std::make_unique<Impl>(std::move(stream))) {}
+
+WsClient::~WsClient() { close(); }
+
+WsClient::WsClient(WsClient&& other) noexcept = default;
+WsClient& WsClient::operator=(WsClient&& other) noexcept = default;
 
 Result<WsClient> WsClient::connect(std::string_view host, uint16_t port, std::string_view path,
                                    const TlsConfig& tls_config) {
@@ -305,7 +597,7 @@ WsClient WsClient::from_stream(std::unique_ptr<ByteStream> stream) {
 }
 
 Result<void> WsClient::send_json(const nlohmann::json& msg) {
-  if (stream_ == nullptr) {
+  if (impl_ == nullptr || impl_->closed.load(std::memory_order_acquire)) {
     return std::unexpected(Error::make(ErrorCode::ConnectionClosed, "websocket stream is closed"));
   }
   const std::string serialized = msg.dump();
@@ -318,24 +610,82 @@ Result<void> WsClient::send_json(const nlohmann::json& msg) {
       std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(serialized.data()),
                                serialized.size()),
       true, random_mask_key());
-  return stream_->write_all(frame);
+
+  std::lock_guard<std::mutex> io_lock(impl_->io_mutex);
+  if (impl_->stream == nullptr || impl_->closed.load(std::memory_order_acquire)) {
+    return std::unexpected(Error::make(ErrorCode::ConnectionClosed, "websocket stream is closed"));
+  }
+  if (impl_->background_active) {
+    const int fd = impl_->stream->poll_fd();
+    if (fd >= 0) {
+      pollfd pfd{};
+      pfd.fd = fd;
+      pfd.events = POLLIN;
+      if (::poll(&pfd, 1, 0) > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+        auto err = Error::make(ErrorCode::ConnectionClosed, "websocket peer closed connection");
+        impl_->record_terminal_error(err);
+        return std::unexpected(std::move(err));
+      }
+    }
+  }
+  auto wr = impl_->stream->write_all(frame);
+  if (!wr && wr.error().code != ErrorCode::Timeout) {
+    impl_->record_terminal_error(wr.error());
+  }
+  return wr;
 }
 
 Result<WsServerFrame> WsClient::read_server_frame() {
-  if (stream_ == nullptr) {
+  if (impl_ == nullptr) {
     return std::unexpected(Error::make(ErrorCode::ConnectionClosed, "websocket stream is closed"));
   }
 
-  std::string assembled;
+  if (impl_->background_active) {
+    std::unique_lock<std::mutex> qlock(impl_->queue_mutex);
+    auto ready_pred = [this]() {
+      return !impl_->queue.empty() || impl_->terminal_error.has_value() ||
+             impl_->stop.load(std::memory_order_acquire);
+    };
+    if (!ready_pred()) {
+      if (impl_->read_timeout_ms > 0U) {
+        if (!impl_->queue_cv.wait_for(qlock, std::chrono::milliseconds(impl_->read_timeout_ms),
+                                      ready_pred)) {
+          return std::unexpected(Error::make(ErrorCode::Timeout, "websocket read timed out"));
+        }
+      } else {
+        impl_->queue_cv.wait(qlock, ready_pred);
+      }
+    }
+    if (!impl_->queue.empty()) {
+      auto item = std::move(impl_->queue.front());
+      impl_->queue.pop_front();
+      return item;
+    }
+    if (impl_->terminal_error.has_value()) {
+      return std::unexpected(*impl_->terminal_error);
+    }
+    return std::unexpected(Error::make(ErrorCode::ConnectionClosed, "websocket stream is closed"));
+  }
+
+  if (impl_->stream == nullptr || impl_->closed.load(std::memory_order_acquire)) {
+    return std::unexpected(Error::make(ErrorCode::ConnectionClosed, "websocket stream is closed"));
+  }
+
   for (;;) {
-    auto frame = read_ws_frame(*stream_);
+    auto frame = read_ws_frame_buffered(*impl_->stream, impl_->rx_buf);
     if (!frame) {
+      if (frame.error().code != ErrorCode::Timeout) {
+        impl_->closed.store(true, std::memory_order_release);
+      }
       return std::unexpected(frame.error());
     }
     if (frame->opcode == WsOpcode::Ping) {
       const auto pong = encode_ws_frame(WsOpcode::Pong, frame->payload, true, random_mask_key());
-      auto wr = stream_->write_all(pong);
+      auto wr = impl_->stream->write_all(pong);
       if (!wr) {
+        if (wr.error().code != ErrorCode::Timeout) {
+          impl_->closed.store(true, std::memory_order_release);
+        }
         return std::unexpected(wr.error());
       }
       continue;
@@ -344,33 +694,21 @@ Result<WsServerFrame> WsClient::read_server_frame() {
       continue;
     }
     if (frame->opcode == WsOpcode::Close) {
+      impl_->closed.store(true, std::memory_order_release);
       return std::unexpected(
           Error::make(ErrorCode::ConnectionClosed, "server sent websocket close frame"));
     }
     if (frame->opcode == WsOpcode::Text || frame->opcode == WsOpcode::Continuation) {
-      assembled.append(reinterpret_cast<const char*>(frame->payload.data()), frame->payload.size());
+      impl_->assembled.append(reinterpret_cast<const char*>(frame->payload.data()),
+                              frame->payload.size());
       if (frame->fin) {
-        break;
+        std::string completed = std::move(impl_->assembled);
+        impl_->assembled.clear();
+        return parse_ws_server_frame(completed);
       }
       continue;
     }
     return std::unexpected(Error::make(ErrorCode::ProtocolError, "unexpected websocket opcode"));
-  }
-
-  try {
-    nlohmann::json parsed = nlohmann::json::parse(assembled);
-    if (!parsed.is_object() || !parsed.contains("type") || !parsed["type"].is_string()) {
-      return std::unexpected(
-          Error::make(ErrorCode::ParseError, "server ws json frame missing string type"));
-    }
-    WsServerFrame out;
-    out.type = parsed["type"].get<std::string>();
-    out.kind = ws_server_frame_kind(out.type);
-    out.payload = std::move(parsed);
-    return out;
-  } catch (const std::exception& ex) {
-    return std::unexpected(
-        Error::make(ErrorCode::ParseError, std::string("ws json parse error: ") + ex.what()));
   }
 }
 
@@ -550,11 +888,9 @@ Result<void> WsClient::mass_cancel(uint64_t req_id, std::optional<uint32_t> inst
 }
 
 void WsClient::close() noexcept {
-  if (stream_ != nullptr) {
-    const auto close_frame = encode_ws_frame(WsOpcode::Close, {}, true, random_mask_key());
-    (void)stream_->write_all(close_frame);
-    stream_->close();
-    stream_.reset();
+  if (impl_ != nullptr) {
+    impl_->close();
+    impl_.reset();
   }
 }
 

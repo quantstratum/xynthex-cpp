@@ -184,7 +184,89 @@ uint64_t now_ns() noexcept {
       duration_cast<nanoseconds>(system_clock::now().time_since_epoch()).count());
 }
 
+std::string_view fixp_negotiation_reject_known_name(uint8_t code) noexcept {
+  switch (code) {
+    case 0U:
+      return "Credentials";
+    case 1U:
+      return "FlowTypeNotSupported";
+    case 2U:
+      return "DuplicateId";
+    case 3U:
+      return "Unspecified";
+    default:
+      return {};
+  }
+}
+
+std::string_view fixp_establishment_reject_known_name(uint8_t code) noexcept {
+  switch (code) {
+    case 0U:
+      return "Unnegotiated";
+    case 1U:
+      return "AlreadyEstablished";
+    case 2U:
+      return "SessionBlocked";
+    case 3U:
+      return "KeepaliveInterval";
+    case 4U:
+      return "Credentials";
+    case 5U:
+      return "Unspecified";
+    default:
+      return {};
+  }
+}
+
+std::string format_fixp_reject(std::string_view step, std::string_view known_name, uint8_t code,
+                               std::string_view reason) {
+  std::string msg = "fixp ";
+  msg.append(step);
+  msg.append(" rejected (");
+  if (!known_name.empty()) {
+    msg.append(known_name);
+    msg.append(", code ");
+    msg.append(std::to_string(code));
+  } else {
+    msg.append("code ");
+    msg.append(std::to_string(code));
+  }
+  msg.push_back(')');
+  if (!reason.empty()) {
+    msg.append(": ");
+    msg.append(reason);
+  }
+  return msg;
+}
+
+Result<void> fill_rx_buffer_to(ByteStream& stream, std::vector<uint8_t>& rx_buffer, size_t needed) {
+  std::array<uint8_t, 4096U> tmp{};
+  while (rx_buffer.size() < needed) {
+    const size_t remaining = needed - rx_buffer.size();
+    const size_t want = std::min(remaining, tmp.size());
+    auto n = stream.read_some(std::span<uint8_t>(tmp.data(), want));
+    if (!n) {
+      return std::unexpected(n.error());
+    }
+    if (*n == 0U) {
+      return std::unexpected(Error::make(ErrorCode::ConnectionClosed, "unexpected eof on sbe stream"));
+    }
+    rx_buffer.insert(rx_buffer.end(), tmp.begin(), tmp.begin() + static_cast<std::ptrdiff_t>(*n));
+  }
+  return {};
+}
+
 }  // namespace
+
+std::string fixp_negotiation_reject_name(uint8_t code) {
+  const std::string_view known = fixp_negotiation_reject_known_name(code);
+  return known.empty() ? std::to_string(code) : std::string(known);
+}
+
+std::string fixp_establishment_reject_name(uint8_t code) {
+  const std::string_view known = fixp_establishment_reject_known_name(code);
+  return known.empty() ? std::to_string(code) : std::string(known);
+}
 
 // ============================================================================
 // Framing & Header Helpers
@@ -1214,9 +1296,24 @@ Result<SbeMdMessage> SbeMdClient::read_message() {
   if (stream_ == nullptr) {
     return std::unexpected(Error::make(ErrorCode::ConnectionClosed, "sbe-md stream is closed"));
   }
-  auto payload = read_le4_frame(*stream_);
-  if (!payload) return std::unexpected(payload.error());
-  return decode_sbe_md_message(*payload);
+  if (auto ok = fill_rx_buffer_to(*stream_, rx_buffer_, 4U); !ok) {
+    return std::unexpected(ok.error());
+  }
+  const uint32_t len = read_u32_le(rx_buffer_, 0U);
+  if (len < kSbeHeaderSize) {
+    return std::unexpected(Error::make(ErrorCode::BufferTooShort, "SBE-MD frame shorter than header"));
+  }
+  if (len > kSbeMdMaxFrameBytes) {
+    return std::unexpected(Error::make(ErrorCode::FrameTooLarge, "SBE-MD frame exceeds 65536 B limit"));
+  }
+  const size_t total = 4U + static_cast<size_t>(len);
+  if (auto ok = fill_rx_buffer_to(*stream_, rx_buffer_, total); !ok) {
+    return std::unexpected(ok.error());
+  }
+  std::vector<uint8_t> payload(rx_buffer_.begin() + 4,
+                               rx_buffer_.begin() + static_cast<std::ptrdiff_t>(total));
+  rx_buffer_.erase(rx_buffer_.begin(), rx_buffer_.begin() + static_cast<std::ptrdiff_t>(total));
+  return decode_sbe_md_message(payload);
 }
 
 void SbeMdClient::close() noexcept {
@@ -1278,8 +1375,11 @@ Result<FixpEstablishmentAck> SbeOeClient::handshake(uint32_t account_id, std::st
     return std::unexpected(Error::make(ErrorCode::ProtocolError, "expected FIXP NegotiationResponse"));
   }
   if (auto* rej = std::get_if<FixpNegotiationReject>(fixp_neg)) {
-    return std::unexpected(
-        Error::make(ErrorCode::AuthRejected, rej->reason, static_cast<uint16_t>(rej->code)));
+    return std::unexpected(Error::make(
+        ErrorCode::AuthRejected,
+        format_fixp_reject("Negotiate", fixp_negotiation_reject_known_name(rej->code), rej->code,
+                           rej->reason),
+        static_cast<uint16_t>(rej->code)));
   }
   if (!std::holds_alternative<FixpNegotiationResponse>(*fixp_neg)) {
     return std::unexpected(Error::make(ErrorCode::ProtocolError, "unexpected FIXP negotiate reply"));
@@ -1300,8 +1400,11 @@ Result<FixpEstablishmentAck> SbeOeClient::handshake(uint32_t account_id, std::st
     return std::unexpected(Error::make(ErrorCode::ProtocolError, "expected FIXP EstablishmentAck"));
   }
   if (auto* rej = std::get_if<FixpEstablishmentReject>(fixp_est)) {
-    return std::unexpected(
-        Error::make(ErrorCode::AuthRejected, rej->reason, static_cast<uint16_t>(rej->code)));
+    return std::unexpected(Error::make(
+        ErrorCode::AuthRejected,
+        format_fixp_reject("Establish", fixp_establishment_reject_known_name(rej->code), rej->code,
+                           rej->reason),
+        static_cast<uint16_t>(rej->code)));
   }
   if (auto* ack = std::get_if<FixpEstablishmentAck>(fixp_est)) {
     return *ack;
@@ -1360,9 +1463,31 @@ Result<SbeOeMessage> SbeOeClient::read_message() {
   if (stream_ == nullptr) {
     return std::unexpected(Error::make(ErrorCode::ConnectionClosed, "sbe-oe stream is closed"));
   }
-  auto payload = read_sofh_frame(*stream_);
-  if (!payload) return std::unexpected(payload.error());
-  return decode_sbe_oe_message(*payload);
+  if (auto ok = fill_rx_buffer_to(*stream_, rx_buffer_, kSofhHeaderSize); !ok) {
+    return std::unexpected(ok.error());
+  }
+  const uint32_t total_len = (static_cast<uint32_t>(rx_buffer_[0]) << 24U) |
+                             (static_cast<uint32_t>(rx_buffer_[1]) << 16U) |
+                             (static_cast<uint32_t>(rx_buffer_[2]) << 8U) |
+                             static_cast<uint32_t>(rx_buffer_[3]);
+  const uint16_t encoding =
+      static_cast<uint16_t>((static_cast<uint16_t>(rx_buffer_[4]) << 8U) | rx_buffer_[5]);
+  if (encoding != kSofhEncodingSbeLe) {
+    return std::unexpected(Error::make(ErrorCode::ProtocolError, "invalid SOFH encoding type"));
+  }
+  if (total_len < kSofhHeaderSize + kSbeHeaderSize) {
+    return std::unexpected(Error::make(ErrorCode::BufferTooShort, "SOFH frame shorter than SBE header"));
+  }
+  if (total_len > kSbeOeMaxFrameBytes) {
+    return std::unexpected(Error::make(ErrorCode::FrameTooLarge, "SOFH frame exceeds 4096 B limit"));
+  }
+  if (auto ok = fill_rx_buffer_to(*stream_, rx_buffer_, total_len); !ok) {
+    return std::unexpected(ok.error());
+  }
+  std::vector<uint8_t> payload(rx_buffer_.begin() + static_cast<std::ptrdiff_t>(kSofhHeaderSize),
+                               rx_buffer_.begin() + static_cast<std::ptrdiff_t>(total_len));
+  rx_buffer_.erase(rx_buffer_.begin(), rx_buffer_.begin() + static_cast<std::ptrdiff_t>(total_len));
+  return decode_sbe_oe_message(payload);
 }
 
 void SbeOeClient::close() noexcept {
