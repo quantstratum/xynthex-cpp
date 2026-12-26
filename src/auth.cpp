@@ -493,7 +493,7 @@ Result<HttpResponse> AuthClient::perform_request(std::string_view method,
     req.push_back(':');
     req.append(std::to_string(port_));
   }
-  req.append("\r\nAccept: application/json\r\nUser-Agent: xynthex-cpp/0.7.1\r\nConnection: close\r\n");
+  req.append("\r\nAccept: application/json\r\nUser-Agent: xynthex-cpp/0.7.2\r\nConnection: close\r\n");
   if (send_bearer) {
     req.append("Authorization: Bearer ");
     req.append(bearer_token_);

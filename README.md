@@ -2,7 +2,7 @@
 
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![Release](https://img.shields.io/github/v/release/quantstratum/xynthex-cpp)](https://github.com/quantstratum/xynthex-cpp/releases)
-[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.60-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.60)
+[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.61-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.61)
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-blue.svg)](./CMakeLists.txt)
 [![CMake](https://img.shields.io/badge/cmake-4%2B-064F8C.svg)](./CMakeLists.txt)
 [![Stars](https://img.shields.io/github/stars/quantstratum/xynthex-cpp.svg)](https://github.com/quantstratum/xynthex-cpp/stargazers)
@@ -22,7 +22,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 | `xynthex-cpp` | Xynthex Server | OpenAPI | SBE Schema | FIX 4.4 |
 |---|---|---|---|---|
-| `0.7.x` | `1.2.60` | `1.2.60` (24 trading + 12 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
+| `0.7.x` | `1.2.61` | `1.2.61` (24 trading + 12 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.6.x` | `1.2.37` | `1.2.37` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.5.x` | `1.2.20` | `1.2.20` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.4.x` | `1.2.12` | `1.2.12` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
@@ -32,7 +32,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 ## Key Features
 
-- **Account & API Key Management + All Five Xynthex TLS Gateways (Xynthex v1.2.60)**:
+- **Account & API Key Management + All Five Xynthex TLS Gateways (Xynthex v1.2.61)**:
   - **Account & Auth API** (`xynthex::AuthClient`, `xynthex::bootstrap_guest`): Synchronous HTTP/1.1 (`GET`/`POST`/`PATCH`/`DELETE`) over TLS for `/auth/health`, `/auth/config`, `/auth/openapi.json`, temporary guest onboarding (`create_guest()`, `logout()`), account preferences (`me()`, `update_account()`), test fund deposits (`deposit()` with client-side `0..=10^15` quanta validation), scoped API key lifecycle (`list_api_keys()`, `create_api_key()`, `revoke_api_key(id, allow_self)`), short-lived web gateway tokens (`gateway_token()`), and one-call `bootstrap_guest()` orchestration returning an active `AuthClient`, `UserView`, `CreatedApiKey`, and ready-to-use `RestClient`.
   - **REST API** (`xynthex::RestClient`): Synchronous HTTP/1.1 (`GET`/`POST`/`PUT`/`DELETE`) over TLS for `/auth/config`, `/api/v1/status`, `/api/v1/run`, paginated run history (`runs()` -> `GET /api/v1/runs`), instrument definitions (`InstrumentsAnswer::run_id`), L2 order books, trades, candles, reference data, marks, funding, equity, account summary (`account()`, including `ClosedTotals` via `collateral.closed`, `previous_run`, and `SettledRow::at_run_start`), paginated/filtered open positions (`positions()`, `position()` with optional Greeks), full REST order entry (place by `instrument` or `symbol`, replace/cancel/query by order ID or client order ID, mass cancel), triggers (list/place/cancel), fills (`fills(from, limit, adl, run_id)` with `FillsAnswer::run_id`), and session management.
   - **WebSocket** (`xynthex::WsClient`): Full RFC 6455 client over WSS with SHA-1/Base64 handshake verification, automatic `Ping`/`Pong` handling, market data and account subscriptions, session management with optional session takeover (`open_session(..., takeover = true)` / `sessionClosed` with `closeReason: "takenOver"`), order management (`postOnly`/`reduceOnly`), mass cancel (`massCancel`/`massCancelReport`/`massCancelRejected`), triggers, and report replay.
@@ -161,14 +161,14 @@ sudo apt-get install -y build-essential cmake ninja-build libssl-dev nlohmann-js
 brew install cmake ninja openssl@3 nlohmann-json
 ```
 
-### Option 1: CMake `FetchContent` (Recommended, pinned to `v0.7.1`)
+### Option 1: CMake `FetchContent` (Recommended, pinned to `v0.7.2`)
 
 ```cmake
 include(FetchContent)
 FetchContent_Declare(
   xynthex_cpp
   GIT_REPOSITORY https://github.com/quantstratum/xynthex-cpp.git
-  GIT_TAG v0.7.1
+  GIT_TAG v0.7.2
   GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(xynthex_cpp)
@@ -180,7 +180,7 @@ target_link_libraries(my_strategy PRIVATE xynthex::xynthex)
 
 ```sh
 git submodule add https://github.com/quantstratum/xynthex-cpp.git third_party/xynthex-cpp
-git -C third_party/xynthex-cpp checkout v0.7.1
+git -C third_party/xynthex-cpp checkout v0.7.2
 ```
 
 Then in your `CMakeLists.txt`:
@@ -289,14 +289,20 @@ int main() {
 
 ### 3. FIX 4.4 Order Entry (`FixClient`)
 
+Keeping a FIX 4.4 session alive is the application's responsibility: `FixClient` does not spawn a background heartbeat thread. Call `fix->heartbeat()` at least once within the `HeartBtInt (108)` interval negotiated in `logon()` (returned in `ack->heartbeat_int`, default 30 seconds) whenever no other outbound message is sent; otherwise the server sends a `TestRequest (35=1)` and closes the session after roughly two intervals. If your read loop receives `FixMsgKind::TestRequest`, reply with `fix->heartbeat(msg->get(112).value_or(""))`.
+
 ```cpp
 #include <xynthex/xynthex.hpp>
+#include <algorithm>
+#include <chrono>
 #include <iostream>
+#include <thread>
 
 int main() {
   auto fix = xynthex::FixClient::connect("xynthex.quantstratum.com", 9878, 10001);
   if (!fix) return 1;
-  if (auto ack = fix->logon("your-ed25519-api-key", 30, true, true); !ack) return 1;
+  auto ack = fix->logon("your-ed25519-api-key", 30, true, true);
+  if (!ack) return 1;
 
   (void)fix->new_order_single(xynthex::FixNewOrderSingle{
       .cl_ord_id = 1001, .symbol = "XYZ-USDC", .security_id = 1,
@@ -304,11 +310,27 @@ int main() {
       .price = "100.00", .time_in_force = '1',
   });
 
-  if (auto msg = fix->read_message(); msg && msg->kind == xynthex::FixMsgKind::ExecutionReport) {
-    if (auto er = xynthex::parse_execution_report(*msg)) {
-      std::cout << "Order " << er->order_id << " status=" << er->ord_status << '\n';
+  if (auto msg = fix->read_message()) {
+    if (msg->kind == xynthex::FixMsgKind::TestRequest) {
+      (void)fix->heartbeat(msg->get(112).value_or(""));
+    } else if (msg->kind == xynthex::FixMsgKind::ExecutionReport) {
+      if (auto er = xynthex::parse_execution_report(*msg)) {
+        std::cout << "Order " << er->order_id << " status=" << er->ord_status << '\n';
+      }
     }
   }
+
+  // Keep an idle session alive: send a Heartbeat (35=0) within ack->heartbeat_int
+  // seconds (here every half-interval for more than two intervals).
+  const auto hb_period = std::chrono::seconds(std::max<uint32_t>(1U, ack->heartbeat_int / 2U));
+  for (int i = 0; i < 5; ++i) {
+    std::this_thread::sleep_for(hb_period);
+    if (auto hb = fix->heartbeat(); !hb) {
+      std::cerr << "heartbeat failed: " << hb.error().message << '\n';
+      return 1;
+    }
+  }
+
   (void)fix->logout("done");
   fix->close();
 }
@@ -341,9 +363,14 @@ int main() {
 
 ### 5. SBE Order Entry / FIXP (`SbeOeClient`)
 
+Keeping an SBE Order Entry session alive is the application's responsibility: `SbeOeClient` does not spawn a background keepalive thread. Call `oe->send_heartbeat()` at least once within the `keepalive_interval` acknowledged in `handshake()` (returned in `est->keepalive_interval`, in milliseconds; default 30,000 ms) whenever no other outbound message is sent; otherwise the server closes the session with `keepalive interval lapsed` after two intervals. `send_heartbeat()` sends a FIXP `Sequence (8)` frame with `next_seq_no()` on an idempotent flow (the default) or `UnsequencedHeartbeat (10)` on an unsequenced flow.
+
 ```cpp
 #include <xynthex/xynthex.hpp>
+#include <algorithm>
+#include <chrono>
 #include <iostream>
+#include <thread>
 #include <variant>
 
 int main() {
@@ -363,6 +390,19 @@ int main() {
       std::cout << "Accepted order_id=" << acc->ord.order_id << " limit=" << acc->limit.to_string() << '\n';
     }
   }
+
+  // Keep an idle session alive: call send_heartbeat() within est->keepalive_interval
+  // milliseconds (here every half-interval for more than two intervals).
+  const auto ka_period =
+      std::chrono::milliseconds(std::max<uint32_t>(500U, est->keepalive_interval / 2U));
+  for (int i = 0; i < 5; ++i) {
+    std::this_thread::sleep_for(ka_period);
+    if (auto hb = oe->send_heartbeat(); !hb) {
+      std::cerr << "send_heartbeat failed: " << hb.error().message << '\n';
+      return 1;
+    }
+  }
+
   (void)oe->terminate(0, "shutdown");
   oe->close();
 }
