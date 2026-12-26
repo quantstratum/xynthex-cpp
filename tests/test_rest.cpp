@@ -72,8 +72,8 @@ int main() {
           const std::string c1 = R"({"book":{"instrument":1,"instSeq":"42","bids":[)";
           const std::string c2 =
               R"({"price":"10050","qty":"10"}],"asks":[["10055","5"]]},"feedSeq":"99","releaseT":"1000"})";
-          char h1[16];
-          char h2[16];
+          char h1[32];
+          char h2[32];
           std::snprintf(h1, sizeof(h1), "%zx\r\n", c1.size());
           std::snprintf(h2, sizeof(h2), "%zx\r\n", c2.size());
           const std::string resp =
