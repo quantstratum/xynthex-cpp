@@ -223,6 +223,13 @@ struct PlaceAgainGroupResult {
   std::vector<TriggerCancelFailure> rollback_errors;
 };
 
+/// Retry configuration for transient `503 IngressFull:hub` responses on `RestTrading` read calls.
+struct ReadRetryConfig {
+  uint32_t max_wait_ms{5000U};
+  uint32_t initial_delay_ms{200U};
+  uint32_t max_delay_ms{1000U};
+};
+
 /// Composite trading actions over the Xynthex REST gateway (`RestClient`).
 ///
 /// Maintains a monotonic `cl_ord_id` counter for orders and triggers submitted through
@@ -232,9 +239,15 @@ struct PlaceAgainGroupResult {
 /// - A trigger can only be cancelled from the same session that placed it.
 /// - Manually cancelling one leg of an OCO pair does not cancel the other leg.
 /// - `place_triggers_again` is strictly opt-in and never runs automatically.
+/// - Read requests (`positions`, `instruments`, `orders`, `session`) retry transient
+///   `503 IngressFull:hub` responses with exponential backoff; writes are never retried.
 class RestTrading {
  public:
-  explicit RestTrading(RestClient& client, uint64_t initial_cl_ord_id = 1ULL) noexcept;
+  explicit RestTrading(RestClient& client, uint64_t initial_cl_ord_id = 1ULL,
+                       ReadRetryConfig read_retry = {}) noexcept;
+
+  void set_read_retry(ReadRetryConfig config) noexcept;
+  [[nodiscard]] ReadRetryConfig read_retry() const noexcept;
 
   [[nodiscard]] uint64_t next_cl_ord_id() noexcept;
   [[nodiscard]] uint64_t peek_cl_ord_id() const noexcept;
@@ -284,6 +297,7 @@ class RestTrading {
 
   RestClient* client_;
   uint64_t next_cl_ord_id_{1ULL};
+  ReadRetryConfig read_retry_{};
 };
 
 /// Composite trading actions over the Xynthex WebSocket gateway (`WsClient`).
