@@ -8,11 +8,13 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include <openssl/bio.h>
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 
 #include <cerrno>
+#include <cstdint>
 #include <cstring>
 #include <limits>
 
@@ -64,11 +66,149 @@ void set_socket_timeout(int fd, uint32_t timeout_ms) noexcept {
   (void)::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 }
 
+#if !defined(SO_NOSIGPIPE) && defined(MSG_NOSIGNAL)
+struct BioMethDeleter {
+  void operator()(BIO_METHOD* meth) const noexcept {
+    if (meth != nullptr) {
+      BIO_meth_free(meth);
+    }
+  }
+};
+
+int bio_fd(const BIO* b) noexcept {
+  return static_cast<int>(reinterpret_cast<intptr_t>(BIO_get_data(const_cast<BIO*>(b))));
+}
+
+void set_bio_fd(BIO* b, int fd) noexcept {
+  BIO_set_data(b, reinterpret_cast<void*>(static_cast<intptr_t>(fd)));
+}
+
+int nosigpipe_bio_create(BIO* b) {
+  BIO_set_init(b, 0);
+  BIO_set_shutdown(b, BIO_NOCLOSE);
+  set_bio_fd(b, -1);
+  return 1;
+}
+
+int nosigpipe_bio_destroy(BIO* b) {
+  if (b == nullptr) {
+    return 0;
+  }
+  if (BIO_get_shutdown(b) != 0) {
+    if (BIO_get_init(b) != 0) {
+      const int fd = bio_fd(b);
+      if (fd >= 0) {
+        (void)::close(fd);
+      }
+    }
+    BIO_set_init(b, 0);
+    set_bio_fd(b, -1);
+  }
+  return 1;
+}
+
+int nosigpipe_bio_read(BIO* b, char* out, int outl) {
+  if (out == nullptr || outl <= 0) {
+    return 0;
+  }
+  const int fd = bio_fd(b);
+  if (fd < 0) {
+    return -1;
+  }
+  BIO_clear_retry_flags(b);
+  errno = 0;
+  const ssize_t ret = ::recv(fd, out, static_cast<size_t>(outl), 0);
+  if (ret == 0) {
+    BIO_set_flags(b, BIO_FLAGS_IN_EOF);
+    return 0;
+  }
+  if (ret < 0) {
+    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+      BIO_set_retry_read(b);
+    }
+    return -1;
+  }
+  return static_cast<int>(ret);
+}
+
+int nosigpipe_bio_write(BIO* b, const char* in, int inl) {
+  if (in == nullptr || inl <= 0) {
+    return 0;
+  }
+  const int fd = bio_fd(b);
+  if (fd < 0) {
+    return -1;
+  }
+  BIO_clear_retry_flags(b);
+  errno = 0;
+  const ssize_t ret = ::send(fd, in, static_cast<size_t>(inl), MSG_NOSIGNAL);
+  if (ret < 0) {
+    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+      BIO_set_retry_write(b);
+    }
+    return -1;
+  }
+  return static_cast<int>(ret);
+}
+
+long nosigpipe_bio_ctrl(BIO* b, int cmd, long num, void* ptr) {
+  switch (cmd) {
+    case BIO_C_SET_FD:
+      (void)nosigpipe_bio_destroy(b);
+      if (ptr != nullptr) {
+        set_bio_fd(b, *static_cast<const int*>(ptr));
+      }
+      BIO_set_shutdown(b, static_cast<int>(num));
+      BIO_set_init(b, 1);
+      return 1L;
+    case BIO_C_GET_FD:
+      if (BIO_get_init(b) != 0) {
+        const int fd = bio_fd(b);
+        if (ptr != nullptr) {
+          *static_cast<int*>(ptr) = fd;
+        }
+        return static_cast<long>(fd);
+      }
+      return -1L;
+    case BIO_CTRL_GET_CLOSE:
+      return static_cast<long>(BIO_get_shutdown(b));
+    case BIO_CTRL_SET_CLOSE:
+      BIO_set_shutdown(b, static_cast<int>(num));
+      return 1L;
+    case BIO_CTRL_EOF:
+      return (BIO_get_flags(b) & BIO_FLAGS_IN_EOF) != 0 ? 1L : 0L;
+    case BIO_CTRL_DUP:
+    case BIO_CTRL_FLUSH:
+      return 1L;
+    default:
+      return 0L;
+  }
+}
+
+const BIO_METHOD* nosigpipe_socket_bio_method() noexcept {
+  static const std::unique_ptr<BIO_METHOD, BioMethDeleter> method = []() {
+    std::unique_ptr<BIO_METHOD, BioMethDeleter> m(BIO_meth_new(
+        BIO_get_new_index() | BIO_TYPE_SOURCE_SINK | BIO_TYPE_DESCRIPTOR,
+        "xynthex_nosigpipe_socket"));
+    if (m != nullptr) {
+      (void)BIO_meth_set_write(m.get(), nosigpipe_bio_write);
+      (void)BIO_meth_set_read(m.get(), nosigpipe_bio_read);
+      (void)BIO_meth_set_ctrl(m.get(), nosigpipe_bio_ctrl);
+      (void)BIO_meth_set_create(m.get(), nosigpipe_bio_create);
+      (void)BIO_meth_set_destroy(m.get(), nosigpipe_bio_destroy);
+    }
+    return m;
+  }();
+  return method.get();
+}
+#endif
+
 }  // namespace
 
 struct TlsStream::Impl {
   int fd{-1};
   uint32_t timeout_ms{0};
+  bool closed{false};
   std::unique_ptr<SSL_CTX, SslCtxDeleter> ctx;
   std::unique_ptr<SSL, SslDeleter> ssl;
 
@@ -76,9 +216,12 @@ struct TlsStream::Impl {
 
   void close() noexcept {
     if (ssl != nullptr) {
-      (void)SSL_shutdown(ssl.get());
+      if (!closed) {
+        (void)SSL_shutdown(ssl.get());
+      }
       ssl.reset();
     }
+    closed = true;
     ctx.reset();
     if (fd >= 0) {
       (void)::close(fd);
@@ -95,7 +238,7 @@ TlsStream::TlsStream(TlsStream&& other) noexcept = default;
 TlsStream& TlsStream::operator=(TlsStream&& other) noexcept = default;
 
 bool TlsStream::is_open() const noexcept {
-  return impl_ != nullptr && impl_->fd >= 0 && impl_->ssl != nullptr;
+  return impl_ != nullptr && !impl_->closed && impl_->fd >= 0 && impl_->ssl != nullptr;
 }
 
 void TlsStream::close() noexcept {
@@ -208,9 +351,24 @@ Result<std::unique_ptr<TlsStream>> TlsStream::connect(std::string_view host, uin
     }
   }
 
+#if !defined(SO_NOSIGPIPE) && defined(MSG_NOSIGNAL)
+  const BIO_METHOD* bio_meth = nosigpipe_socket_bio_method();
+  if (bio_meth == nullptr) {
+    return std::unexpected(
+        Error::make(ErrorCode::TlsError, "BIO_meth_new failed: " + openssl_last_error()));
+  }
+  BIO* bio = BIO_new(bio_meth);
+  if (bio == nullptr) {
+    return std::unexpected(
+        Error::make(ErrorCode::TlsError, "BIO_new failed: " + openssl_last_error()));
+  }
+  (void)BIO_set_fd(bio, impl->fd, BIO_NOCLOSE);
+  SSL_set_bio(impl->ssl.get(), bio, bio);
+#else
   if (SSL_set_fd(impl->ssl.get(), impl->fd) != 1) {
     return std::unexpected(Error::make(ErrorCode::TlsError, "SSL_set_fd failed: " + openssl_last_error()));
   }
+#endif
 
   if (SSL_connect(impl->ssl.get()) != 1) {
     return std::unexpected(
@@ -238,6 +396,7 @@ Result<size_t> TlsStream::read_some(std::span<uint8_t> buf) {
   const int saved_errno = errno;
   const int err = SSL_get_error(impl_->ssl.get(), rc);
   if (err == SSL_ERROR_ZERO_RETURN) {
+    impl_->closed = true;
     return 0U;
   }
   if (err == SSL_ERROR_WANT_READ ||
@@ -246,11 +405,13 @@ Result<size_t> TlsStream::read_some(std::span<uint8_t> buf) {
     return std::unexpected(Error::make(ErrorCode::Timeout, "tls read timed out"));
   }
   if (err == SSL_ERROR_SYSCALL && saved_errno == 0) {
+    impl_->closed = true;
     return std::unexpected(
         Error::make(ErrorCode::ConnectionClosed, "tls peer closed connection unexpectedly"));
   }
   if (err == SSL_ERROR_SYSCALL) {
     if (saved_errno == ECONNRESET || saved_errno == EPIPE) {
+      impl_->closed = true;
       return std::unexpected(Error::make(
           ErrorCode::ConnectionClosed, "tls read failed: " + std::string(std::strerror(saved_errno))));
     }
@@ -298,6 +459,7 @@ Result<void> TlsStream::write_all(std::span<const uint8_t> buf) {
       if (err == SSL_ERROR_ZERO_RETURN ||
           (err == SSL_ERROR_SYSCALL &&
            (saved_errno == 0 || saved_errno == EPIPE || saved_errno == ECONNRESET))) {
+        impl_->closed = true;
         return std::unexpected(
             Error::make(ErrorCode::ConnectionClosed, "tls write failed: connection closed"));
       }

@@ -313,7 +313,7 @@ FixClient FixClient::from_stream(std::unique_ptr<ByteStream> stream, uint32_t ac
 
 Result<void> FixClient::send_message(std::string_view msg_type,
                                      std::span<const FixField> body_fields) {
-  if (stream_ == nullptr) {
+  if (stream_ == nullptr || closed_) {
     return std::unexpected(Error::make(ErrorCode::ConnectionClosed, "fix stream is closed"));
   }
   const std::string wire = encode_fix_message(msg_type, next_out_seq_, sender_comp_id_,
@@ -321,6 +321,9 @@ Result<void> FixClient::send_message(std::string_view msg_type,
   auto wr = stream_->write_all(
       std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(wire.data()), wire.size()));
   if (!wr) {
+    if (wr.error().code != ErrorCode::Timeout) {
+      closed_ = true;
+    }
     return std::unexpected(wr.error());
   }
   next_out_seq_ += 1ULL;
@@ -328,7 +331,7 @@ Result<void> FixClient::send_message(std::string_view msg_type,
 }
 
 Result<FixMessage> FixClient::read_message() {
-  if (stream_ == nullptr) {
+  if (stream_ == nullptr || closed_) {
     return std::unexpected(Error::make(ErrorCode::ConnectionClosed, "fix stream is closed"));
   }
 
@@ -352,16 +355,24 @@ Result<FixMessage> FixClient::read_message() {
         if (rx_buffer_.size() >= total) {
           const std::string frame = rx_buffer_.substr(0, total);
           rx_buffer_.erase(0, total);
-          return decode_fix_message(frame);
+          auto msg = decode_fix_message(frame);
+          if (msg && msg->kind == FixMsgKind::Logout) {
+            closed_ = true;
+          }
+          return msg;
         }
       }
     }
 
     auto n = stream_->read_some(buf);
     if (!n) {
+      if (n.error().code != ErrorCode::Timeout) {
+        closed_ = true;
+      }
       return std::unexpected(n.error());
     }
     if (*n == 0U) {
+      closed_ = true;
       return std::unexpected(Error::make(ErrorCode::ConnectionClosed, "eof on FIX stream"));
     }
     rx_buffer_.append(reinterpret_cast<const char*>(buf.data()), *n);
@@ -595,6 +606,7 @@ Result<void> FixClient::account_report_request(std::string_view req_id, uint64_t
 }
 
 void FixClient::close() noexcept {
+  closed_ = true;
   if (stream_ != nullptr) {
     stream_->close();
     stream_.reset();

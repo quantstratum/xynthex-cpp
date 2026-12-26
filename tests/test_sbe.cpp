@@ -2,10 +2,22 @@
 
 #include "mock_stream.hpp"
 #include "xynthex/sbe.hpp"
+#include "xynthex/tls.hpp"
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <openssl/evp.h>
+#include <openssl/ssl.h>
+#include <openssl/x509.h>
 
 #include "test_assert.hpp"
+#include <array>
 #include <cstring>
 #include <memory>
+#include <thread>
 #include <vector>
 
 using namespace xynthex;
@@ -449,6 +461,168 @@ int main() {
     CHECK(std::get<SbeHeartbeat>(*m2).feed_seq == 123ULL);
     auto m3 = md.read_message();
     CHECK(!m3.has_value() && m3.error().code == ErrorCode::ConnectionClosed);
+  }
+
+  // 8. Issue #11: SBE-MD and SBE-OE mark client closed on EOF or Terminate and refuse both
+  //    subsequent sends with ConnectionClosed without writing or dying with SIGPIPE.
+  {
+    // 8a. SBE-MD MockStream EOF: two subscribes both fail without writing.
+    auto mock = std::make_unique<MockStream>();
+    auto* raw_mock = mock.get();
+    auto md = SbeMdClient::from_stream(std::move(mock));
+    auto rx = md.read_message();
+    CHECK(!rx.has_value() && rx.error().code == ErrorCode::ConnectionClosed);
+
+    auto s1 = md.subscribe(1U, SubScope::All);
+    CHECK(!s1.has_value() && s1.error().code == ErrorCode::ConnectionClosed);
+    auto s2 = md.subscribe(2U, SubScope::All);
+    CHECK(!s2.has_value() && s2.error().code == ErrorCode::ConnectionClosed);
+    CHECK(raw_mock->tx_bytes().empty());
+  }
+  {
+    // 8b. SBE-OE MockStream Terminate: reading Terminate marks closed; two sends fail without writing.
+    auto mock = std::make_unique<MockStream>();
+    auto* raw_mock = mock.get();
+    SessionUuid sid{};
+    sid[0] = 0xAAU;
+    mock->push_rx(encode_sofh_frame(encode_fixp_terminate(FixpTerminate{sid, 0U, "run ended"})));
+
+    auto oe = SbeOeClient::from_stream(std::move(mock));
+    auto rx = oe.read_message();
+    CHECK(rx.has_value());
+    const auto* fixp = std::get_if<FixpMessage>(&*rx);
+    CHECK(fixp != nullptr && std::holds_alternative<FixpTerminate>(*fixp));
+
+    const SbeNewOrder ord{
+        .cl_ord_id = 1001ULL,
+        .instrument = 1U,
+        .side = Side::Buy,
+        .qty = 1ULL,
+        .ord_type = OrdType::Limit,
+        .price = Uint128::from_u64(10000ULL),
+        .tif = TimeInForce::Gtc,
+    };
+    auto s1 = oe.new_order(ord);
+    CHECK(!s1.has_value() && s1.error().code == ErrorCode::ConnectionClosed);
+    auto s2 = oe.new_order(ord);
+    CHECK(!s2.has_value() && s2.error().code == ErrorCode::ConnectionClosed);
+    CHECK(raw_mock->tx_bytes().empty());
+  }
+  {
+    // 8c. SBE-OE MockStream EOF: two sends fail without writing.
+    auto mock = std::make_unique<MockStream>();
+    auto* raw_mock = mock.get();
+    auto oe = SbeOeClient::from_stream(std::move(mock));
+    auto rx = oe.read_message();
+    CHECK(!rx.has_value() && rx.error().code == ErrorCode::ConnectionClosed);
+
+    const SbeNewOrder ord{
+        .cl_ord_id = 1002ULL,
+        .instrument = 1U,
+        .side = Side::Buy,
+        .qty = 1ULL,
+        .ord_type = OrdType::Limit,
+        .price = Uint128::from_u64(10000ULL),
+        .tif = TimeInForce::Gtc,
+    };
+    auto s1 = oe.new_order(ord);
+    CHECK(!s1.has_value() && s1.error().code == ErrorCode::ConnectionClosed);
+    auto s2 = oe.new_order(ord);
+    CHECK(!s2.has_value() && s2.error().code == ErrorCode::ConnectionClosed);
+    CHECK(raw_mock->tx_bytes().empty());
+  }
+  {
+    // 8d. Real loopback TLS server closes connection for both SBE-MD and SBE-OE:
+    //     read close, then send twice without SIGPIPE.
+    EVP_PKEY* pkey = EVP_EC_gen("P-256");
+    CHECK(pkey != nullptr);
+    X509* cert = X509_new();
+    CHECK(cert != nullptr);
+    CHECK(X509_set_version(cert, 2L) == 1);
+    CHECK(ASN1_INTEGER_set(X509_get_serialNumber(cert), 1L) == 1);
+    CHECK(X509_gmtime_adj(X509_getm_notBefore(cert), 0L) != nullptr);
+    CHECK(X509_gmtime_adj(X509_getm_notAfter(cert), 3600L) != nullptr);
+    CHECK(X509_set_pubkey(cert, pkey) == 1);
+    X509_NAME* name = X509_get_subject_name(cert);
+    CHECK(X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
+                                     reinterpret_cast<const unsigned char*>("127.0.0.1"), -1, -1,
+                                     0) == 1);
+    CHECK(X509_set_issuer_name(cert, name) == 1);
+    CHECK(X509_sign(cert, pkey, EVP_sha256()) > 0);
+
+    SSL_CTX* srv_ctx = SSL_CTX_new(TLS_server_method());
+    CHECK(srv_ctx != nullptr);
+    CHECK(SSL_CTX_use_certificate(srv_ctx, cert) == 1);
+    CHECK(SSL_CTX_use_PrivateKey(srv_ctx, pkey) == 1);
+
+    const int listen_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(listen_fd >= 0);
+    const int reuse = 1;
+    (void)::setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    CHECK(::bind(listen_fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+    CHECK(::listen(listen_fd, 4) == 0);
+    socklen_t addr_len = sizeof(addr);
+    CHECK(::getsockname(listen_fd, reinterpret_cast<sockaddr*>(&addr), &addr_len) == 0);
+    const uint16_t port = ntohs(addr.sin_port);
+
+    std::thread server([&]() {
+      for (int i = 0; i < 2; ++i) {
+        const int cfd = ::accept(listen_fd, nullptr, nullptr);
+        if (cfd < 0) return;
+        SSL* ssl = SSL_new(srv_ctx);
+        SSL_set_fd(ssl, cfd);
+        if (SSL_accept(ssl) == 1) {
+          (void)SSL_shutdown(ssl);
+        }
+        SSL_free(ssl);
+        (void)::close(cfd);
+      }
+    });
+
+    TlsConfig cfg;
+    cfg.verify_peer = false;
+    cfg.timeout_ms = 500U;
+
+    // SBE-MD over loopback TLS
+    auto md = SbeMdClient::connect("127.0.0.1", port, cfg);
+    CHECK(md.has_value());
+    auto md_eof = md->read_message();
+    CHECK(!md_eof.has_value() && md_eof.error().code == ErrorCode::ConnectionClosed);
+    auto md_s1 = md->subscribe(1U, SubScope::All);
+    CHECK(!md_s1.has_value() && md_s1.error().code == ErrorCode::ConnectionClosed);
+    auto md_s2 = md->subscribe(2U, SubScope::All);
+    CHECK(!md_s2.has_value() && md_s2.error().code == ErrorCode::ConnectionClosed);
+    md->close();
+
+    // SBE-OE over loopback TLS
+    auto oe = SbeOeClient::connect("127.0.0.1", port, cfg);
+    CHECK(oe.has_value());
+    auto oe_eof = oe->read_message();
+    CHECK(!oe_eof.has_value() && oe_eof.error().code == ErrorCode::ConnectionClosed);
+    const SbeNewOrder ord{
+        .cl_ord_id = 1003ULL,
+        .instrument = 1U,
+        .side = Side::Buy,
+        .qty = 1ULL,
+        .ord_type = OrdType::Limit,
+        .price = Uint128::from_u64(10000ULL),
+        .tif = TimeInForce::Gtc,
+    };
+    auto oe_s1 = oe->new_order(ord);
+    CHECK(!oe_s1.has_value() && oe_s1.error().code == ErrorCode::ConnectionClosed);
+    auto oe_s2 = oe->new_order(ord);
+    CHECK(!oe_s2.has_value() && oe_s2.error().code == ErrorCode::ConnectionClosed);
+    oe->close();
+
+    server.join();
+    (void)::close(listen_fd);
+    SSL_CTX_free(srv_ctx);
+    X509_free(cert);
+    EVP_PKEY_free(pkey);
   }
 
   return 0;
