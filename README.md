@@ -161,14 +161,14 @@ sudo apt-get install -y build-essential cmake ninja-build libssl-dev nlohmann-js
 brew install cmake ninja openssl@3 nlohmann-json
 ```
 
-### Option 1: CMake `FetchContent` (Recommended, pinned to `v0.7.2`)
+### Option 1: CMake `FetchContent` (Recommended, pinned to `v0.7.3`)
 
 ```cmake
 include(FetchContent)
 FetchContent_Declare(
   xynthex_cpp
   GIT_REPOSITORY https://github.com/quantstratum/xynthex-cpp.git
-  GIT_TAG v0.7.2
+  GIT_TAG v0.7.3
   GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(xynthex_cpp)
@@ -180,7 +180,7 @@ target_link_libraries(my_strategy PRIVATE xynthex::xynthex)
 
 ```sh
 git submodule add https://github.com/quantstratum/xynthex-cpp.git third_party/xynthex-cpp
-git -C third_party/xynthex-cpp checkout v0.7.2
+git -C third_party/xynthex-cpp checkout v0.7.3
 ```
 
 Then in your `CMakeLists.txt`:
@@ -304,8 +304,10 @@ int main() {
   auto ack = fix->logon("your-ed25519-api-key", 30, true, true);
   if (!ack) return 1;
 
+  // Send Symbol (55) without a hardcoded SecurityID (48), or match both from
+  // SecurityList (35=y), so instrument IDs never conflict across runs.
   (void)fix->new_order_single(xynthex::FixNewOrderSingle{
-      .cl_ord_id = 1001, .symbol = "XYZ-USDC", .security_id = 1,
+      .cl_ord_id = 1001, .symbol = "XYZ-USDC", .security_id = std::nullopt,
       .side = xynthex::Side::Buy, .order_qty = 5, .ord_type = '2',
       .price = "100.00", .time_in_force = '1',
   });
