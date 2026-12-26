@@ -388,12 +388,61 @@ int main() {
     CHECK(eof.error().code != ErrorCode::Timeout);
     CHECK(eof.error().code == ErrorCode::ConnectionClosed);
 
+    // 4. Issue #11: after reading the close, both the first and second send fail with
+    //    ConnectionClosed and the process does not die with SIGPIPE.
+    const FixNewOrderSingle closed_ord{
+        .cl_ord_id = 9001ULL,
+        .symbol = "XYZ/USDC",
+        .side = Side::Buy,
+        .order_qty = 1ULL,
+        .ord_type = '2',
+        .price = "100.00",
+        .time_in_force = '1',
+    };
+    auto send1 = fix->new_order_single(closed_ord);
+    CHECK(!send1.has_value());
+    CHECK(send1.error().code == ErrorCode::ConnectionClosed);
+
+    auto send2 = fix->new_order_single(closed_ord);
+    CHECK(!send2.has_value());
+    CHECK(send2.error().code == ErrorCode::ConnectionClosed);
+
     fix->close();
     server.join();
     (void)::close(listen_fd);
     SSL_CTX_free(srv_ctx);
     X509_free(cert);
     EVP_PKEY_free(pkey);
+  }
+
+  // 7. Issue #11: FIX Logout marks the client closed so both subsequent sends fail without writing.
+  {
+    auto mock = std::make_unique<MockStream>();
+    auto* raw_mock = mock.get();
+    const std::array<FixField, 1> logout_fields = {FixField{58U, "run ended"}};
+    const std::string logout_wire = encode_fix_message(
+        "5", 2ULL, "XYNTHEX", "ACC77", "20261226-00:00:00.000", logout_fields);
+    mock->push_rx_str(logout_wire);
+
+    auto fix = FixClient::from_stream(std::move(mock), 77U);
+    auto rx = fix.read_message();
+    CHECK(rx.has_value());
+    CHECK(rx->kind == FixMsgKind::Logout);
+
+    const FixNewOrderSingle ord{
+        .cl_ord_id = 9002ULL,
+        .symbol = "XYZ/USDC",
+        .side = Side::Buy,
+        .order_qty = 1ULL,
+        .ord_type = '2',
+        .price = "100.00",
+        .time_in_force = '1',
+    };
+    auto s1 = fix.new_order_single(ord);
+    CHECK(!s1.has_value() && s1.error().code == ErrorCode::ConnectionClosed);
+    auto s2 = fix.new_order_single(ord);
+    CHECK(!s2.has_value() && s2.error().code == ErrorCode::ConnectionClosed);
+    CHECK(raw_mock->tx_bytes().empty());
   }
 
   return 0;

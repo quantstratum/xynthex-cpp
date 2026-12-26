@@ -1256,11 +1256,15 @@ SbeMdClient SbeMdClient::from_stream(std::unique_ptr<ByteStream> stream) {
 }
 
 Result<void> SbeMdClient::send_raw(std::span<const uint8_t> sbe_payload) {
-  if (stream_ == nullptr) {
+  if (stream_ == nullptr || closed_) {
     return std::unexpected(Error::make(ErrorCode::ConnectionClosed, "sbe-md stream is closed"));
   }
   const auto framed = encode_le4_frame(sbe_payload);
-  return stream_->write_all(framed);
+  auto wr = stream_->write_all(framed);
+  if (!wr && wr.error().code != ErrorCode::Timeout) {
+    closed_ = true;
+  }
+  return wr;
 }
 
 Result<SbeMdLogonAck> SbeMdClient::logon(std::string_view token) {
@@ -1293,10 +1297,13 @@ Result<void> SbeMdClient::unsubscribe(uint32_t request_id, SubScope scope,
 }
 
 Result<SbeMdMessage> SbeMdClient::read_message() {
-  if (stream_ == nullptr) {
+  if (stream_ == nullptr || closed_) {
     return std::unexpected(Error::make(ErrorCode::ConnectionClosed, "sbe-md stream is closed"));
   }
   if (auto ok = fill_rx_buffer_to(*stream_, rx_buffer_, 4U); !ok) {
+    if (ok.error().code != ErrorCode::Timeout) {
+      closed_ = true;
+    }
     return std::unexpected(ok.error());
   }
   const uint32_t len = read_u32_le(rx_buffer_, 0U);
@@ -1308,6 +1315,9 @@ Result<SbeMdMessage> SbeMdClient::read_message() {
   }
   const size_t total = 4U + static_cast<size_t>(len);
   if (auto ok = fill_rx_buffer_to(*stream_, rx_buffer_, total); !ok) {
+    if (ok.error().code != ErrorCode::Timeout) {
+      closed_ = true;
+    }
     return std::unexpected(ok.error());
   }
   std::vector<uint8_t> payload(rx_buffer_.begin() + 4,
@@ -1317,6 +1327,7 @@ Result<SbeMdMessage> SbeMdClient::read_message() {
 }
 
 void SbeMdClient::close() noexcept {
+  closed_ = true;
   if (stream_ != nullptr) {
     stream_->close();
     stream_.reset();
@@ -1342,7 +1353,7 @@ SbeOeClient SbeOeClient::from_stream(std::unique_ptr<ByteStream> stream) {
 }
 
 Result<void> SbeOeClient::send_raw(std::span<const uint8_t> sbe_payload) {
-  if (stream_ == nullptr) {
+  if (stream_ == nullptr || closed_) {
     return std::unexpected(Error::make(ErrorCode::ConnectionClosed, "sbe-oe stream is closed"));
   }
   if (kSofhHeaderSize + sbe_payload.size() > kSbeOeMaxFrameBytes) {
@@ -1350,7 +1361,11 @@ Result<void> SbeOeClient::send_raw(std::span<const uint8_t> sbe_payload) {
         Error::make(ErrorCode::FrameTooLarge, "sbe-oe frame exceeds 4096 B limit"));
   }
   const auto framed = encode_sofh_frame(sbe_payload);
-  return stream_->write_all(framed);
+  auto wr = stream_->write_all(framed);
+  if (!wr && wr.error().code != ErrorCode::Timeout) {
+    closed_ = true;
+  }
+  return wr;
 }
 
 Result<FixpEstablishmentAck> SbeOeClient::handshake(uint32_t account_id, std::string_view token,
@@ -1460,10 +1475,13 @@ Result<void> SbeOeClient::terminate(uint8_t code, std::string_view reason) {
 }
 
 Result<SbeOeMessage> SbeOeClient::read_message() {
-  if (stream_ == nullptr) {
+  if (stream_ == nullptr || closed_) {
     return std::unexpected(Error::make(ErrorCode::ConnectionClosed, "sbe-oe stream is closed"));
   }
   if (auto ok = fill_rx_buffer_to(*stream_, rx_buffer_, kSofhHeaderSize); !ok) {
+    if (ok.error().code != ErrorCode::Timeout) {
+      closed_ = true;
+    }
     return std::unexpected(ok.error());
   }
   const uint32_t total_len = (static_cast<uint32_t>(rx_buffer_[0]) << 24U) |
@@ -1482,15 +1500,27 @@ Result<SbeOeMessage> SbeOeClient::read_message() {
     return std::unexpected(Error::make(ErrorCode::FrameTooLarge, "SOFH frame exceeds 4096 B limit"));
   }
   if (auto ok = fill_rx_buffer_to(*stream_, rx_buffer_, total_len); !ok) {
+    if (ok.error().code != ErrorCode::Timeout) {
+      closed_ = true;
+    }
     return std::unexpected(ok.error());
   }
   std::vector<uint8_t> payload(rx_buffer_.begin() + static_cast<std::ptrdiff_t>(kSofhHeaderSize),
                                rx_buffer_.begin() + static_cast<std::ptrdiff_t>(total_len));
   rx_buffer_.erase(rx_buffer_.begin(), rx_buffer_.begin() + static_cast<std::ptrdiff_t>(total_len));
-  return decode_sbe_oe_message(payload);
+  auto msg = decode_sbe_oe_message(payload);
+  if (msg) {
+    if (const auto* fixp = std::get_if<FixpMessage>(&*msg)) {
+      if (std::holds_alternative<FixpTerminate>(*fixp)) {
+        closed_ = true;
+      }
+    }
+  }
+  return msg;
 }
 
 void SbeOeClient::close() noexcept {
+  closed_ = true;
   if (stream_ != nullptr) {
     stream_->close();
     stream_.reset();

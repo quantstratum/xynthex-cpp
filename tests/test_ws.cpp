@@ -557,7 +557,7 @@ int main() {
       // Give background reader a moment to process the Close frame.
       std::this_thread::sleep_for(std::chrono::milliseconds(60));
 
-      auto send_res = ws.new_order({
+      const WsNewOrder closed_order{
           .req_id = 99ULL,
           .cl_ord_id = 9999ULL,
           .instrument = 1U,
@@ -566,14 +566,73 @@ int main() {
           .ord_type = OrdType::Limit,
           .price = Uint128::from_u64(10000ULL),
           .tif = TimeInForce::Gtc,
-      });
-      CHECK(!send_res.has_value());
-      CHECK(send_res.error().code == ErrorCode::ConnectionClosed);
-
+      };
       auto read_res = ws.read_server_frame();
       CHECK(!read_res.has_value());
       CHECK(read_res.error().code == ErrorCode::ConnectionClosed);
 
+      // Issue #11: sending twice after close must fail both times without SIGPIPE.
+      auto send1 = ws.new_order(closed_order);
+      CHECK(!send1.has_value());
+      CHECK(send1.error().code == ErrorCode::ConnectionClosed);
+
+      auto send2 = ws.new_order(closed_order);
+      CHECK(!send2.has_value());
+      CHECK(send2.error().code == ErrorCode::ConnectionClosed);
+
+      ws.close();
+    }
+
+    // 8c. Issue #11: synchronous (non-pollable MockStream) path marks closed on Close frame and
+    //     on EOF, refusing both subsequent sends without writing to the stream.
+    {
+      auto mock = std::make_unique<MockStream>();
+      auto* raw_mock = mock.get();
+      mock->push_rx(encode_ws_frame(WsOpcode::Close, {}, false));
+
+      auto ws = WsClient::from_stream(std::move(mock));
+      auto rx = ws.read_server_frame();
+      CHECK(!rx.has_value() && rx.error().code == ErrorCode::ConnectionClosed);
+
+      const WsNewOrder ord{
+          .req_id = 100ULL,
+          .cl_ord_id = 10000ULL,
+          .instrument = 1U,
+          .side = Side::Buy,
+          .qty = 1ULL,
+          .ord_type = OrdType::Limit,
+          .price = Uint128::from_u64(10000ULL),
+          .tif = TimeInForce::Gtc,
+      };
+      auto s1 = ws.new_order(ord);
+      CHECK(!s1.has_value() && s1.error().code == ErrorCode::ConnectionClosed);
+      auto s2 = ws.new_order(ord);
+      CHECK(!s2.has_value() && s2.error().code == ErrorCode::ConnectionClosed);
+      CHECK(raw_mock->tx_bytes().empty());
+      ws.close();
+    }
+    {
+      auto mock = std::make_unique<MockStream>();
+      auto* raw_mock = mock.get();
+      auto ws = WsClient::from_stream(std::move(mock));
+      auto rx = ws.read_server_frame();
+      CHECK(!rx.has_value() && rx.error().code == ErrorCode::ConnectionClosed);
+
+      const WsNewOrder ord{
+          .req_id = 101ULL,
+          .cl_ord_id = 10001ULL,
+          .instrument = 1U,
+          .side = Side::Buy,
+          .qty = 1ULL,
+          .ord_type = OrdType::Limit,
+          .price = Uint128::from_u64(10000ULL),
+          .tif = TimeInForce::Gtc,
+      };
+      auto s1 = ws.new_order(ord);
+      CHECK(!s1.has_value() && s1.error().code == ErrorCode::ConnectionClosed);
+      auto s2 = ws.new_order(ord);
+      CHECK(!s2.has_value() && s2.error().code == ErrorCode::ConnectionClosed);
+      CHECK(raw_mock->tx_bytes().empty());
       ws.close();
     }
   }

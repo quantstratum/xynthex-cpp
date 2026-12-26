@@ -708,6 +708,7 @@ class SbeMdClient {
 
   std::unique_ptr<ByteStream> stream_;
   std::vector<uint8_t> rx_buffer_;
+  bool closed_{false};
 };
 
 /// SBE Order Entry / FIXP client (SOFH framing over TLS, port 9879).
@@ -755,6 +756,7 @@ class SbeOeClient {
   SessionUuid session_id_{};
   FixpFlowType flow_{FixpFlowType::Idempotent};
   uint64_t next_seq_no_{1ULL};
+  bool closed_{false};
 };
 
 }  // namespace xynthex

@@ -2,10 +2,22 @@
 
 #include "mock_stream.hpp"
 #include "xynthex/rest.hpp"
+#include "xynthex/tls.hpp"
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <openssl/evp.h>
+#include <openssl/ssl.h>
+#include <openssl/x509.h>
 
 #include "test_assert.hpp"
+#include <array>
 #include <memory>
 #include <string>
+#include <thread>
 
 using namespace xynthex;
 using xynthex::test::MockStream;
@@ -321,7 +333,7 @@ int main() {
     CHECK(last_req.find("DELETE /api/v1/session HTTP/1.1\r\n") == 0U);
 
     // 7. v1.2.1 endpoints: account, positions, position, fills(..., adl), Error param/detail, User-Agent
-    CHECK(last_req.find("User-Agent: xynthex-cpp/0.8.1\r\n") != std::string::npos);
+    CHECK(last_req.find("User-Agent: xynthex-cpp/0.8.2\r\n") != std::string::npos);
 
     // GET /api/v1/fills with adl=true
     next_status = "200 OK";
@@ -511,6 +523,130 @@ int main() {
     CHECK(acc_closed->collateral->closed->fees == Int128::from_i64(-1800LL));
     CHECK(acc_closed->collateral->closed->funding == Int128::from_i64(-450LL));
     CHECK(!acc->collateral->closed.has_value());
+  }
+
+  // 10. Issue #11: TlsStream and RestClient handle peer close without SIGPIPE and fail both
+  //     subsequent writes with ConnectionClosed.
+  {
+    EVP_PKEY* pkey = EVP_EC_gen("P-256");
+    CHECK(pkey != nullptr);
+    X509* cert = X509_new();
+    CHECK(cert != nullptr);
+    CHECK(X509_set_version(cert, 2L) == 1);
+    CHECK(ASN1_INTEGER_set(X509_get_serialNumber(cert), 1L) == 1);
+    CHECK(X509_gmtime_adj(X509_getm_notBefore(cert), 0L) != nullptr);
+    CHECK(X509_gmtime_adj(X509_getm_notAfter(cert), 3600L) != nullptr);
+    CHECK(X509_set_pubkey(cert, pkey) == 1);
+    X509_NAME* name = X509_get_subject_name(cert);
+    CHECK(X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
+                                     reinterpret_cast<const unsigned char*>("127.0.0.1"), -1, -1,
+                                     0) == 1);
+    CHECK(X509_set_issuer_name(cert, name) == 1);
+    CHECK(X509_sign(cert, pkey, EVP_sha256()) > 0);
+
+    SSL_CTX* srv_ctx = SSL_CTX_new(TLS_server_method());
+    CHECK(srv_ctx != nullptr);
+    CHECK(SSL_CTX_use_certificate(srv_ctx, cert) == 1);
+    CHECK(SSL_CTX_use_PrivateKey(srv_ctx, pkey) == 1);
+
+    const int listen_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(listen_fd >= 0);
+    const int reuse = 1;
+    (void)::setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    CHECK(::bind(listen_fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+    CHECK(::listen(listen_fd, 4) == 0);
+    socklen_t addr_len = sizeof(addr);
+    CHECK(::getsockname(listen_fd, reinterpret_cast<sockaddr*>(&addr), &addr_len) == 0);
+    const uint16_t port = ntohs(addr.sin_port);
+
+    std::thread server([&]() {
+      // Accept 4 connections:
+      // 1) TlsStream read-close then two writes
+      // 2) TlsStream blind writes after abrupt peer close (exercises SO_NOSIGPIPE / MSG_NOSIGNAL)
+      // 3 & 4) Two RestClient requests against peer-closed TLS sockets
+      for (int i = 0; i < 4; ++i) {
+        const int cfd = ::accept(listen_fd, nullptr, nullptr);
+        if (cfd < 0) return;
+        SSL* ssl = SSL_new(srv_ctx);
+        SSL_set_fd(ssl, cfd);
+        if (SSL_accept(ssl) == 1 && i != 1) {
+          (void)SSL_shutdown(ssl);
+        }
+        SSL_free(ssl);
+        (void)::close(cfd);
+      }
+    });
+
+    TlsConfig cfg;
+    cfg.verify_peer = false;
+    cfg.timeout_ms = 500U;
+
+    // 10a. TlsStream: peer closes, read observes EOF, then two writes both fail with ConnectionClosed.
+    {
+      auto tls = TlsStream::connect("127.0.0.1", port, cfg);
+      CHECK(tls.has_value());
+      std::array<uint8_t, 16> rx_buf{};
+      auto r = (*tls)->read_some(rx_buf);
+      CHECK((r.has_value() && *r == 0U) ||
+            (!r.has_value() && r.error().code == ErrorCode::ConnectionClosed));
+      CHECK(!(*tls)->is_open());
+
+      const std::array<uint8_t, 4> payload = {'p', 'i', 'n', 'g'};
+      auto w1 = (*tls)->write_all(payload);
+      CHECK(!w1.has_value() && w1.error().code == ErrorCode::ConnectionClosed);
+      auto w2 = (*tls)->write_all(payload);
+      CHECK(!w2.has_value() && w2.error().code == ErrorCode::ConnectionClosed);
+      (*tls)->close();
+    }
+
+    // 10b. TlsStream: peer closes abruptly without client reading; repeated writes must NOT kill
+    //      the process with SIGPIPE and must eventually fail with ConnectionClosed.
+    {
+      auto tls = TlsStream::connect("127.0.0.1", port, cfg);
+      CHECK(tls.has_value());
+      const std::array<uint8_t, 64> payload{};
+      bool saw_closed = false;
+      for (int attempt = 0; attempt < 32; ++attempt) {
+        auto w = (*tls)->write_all(payload);
+        if (!w.has_value()) {
+          CHECK(w.error().code == ErrorCode::ConnectionClosed);
+          saw_closed = true;
+          break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+      CHECK(saw_closed);
+      // One more write after closed_ is set must immediately fail without writing.
+      auto w_after = (*tls)->write_all(payload);
+      CHECK(!w_after.has_value() && w_after.error().code == ErrorCode::ConnectionClosed);
+      (*tls)->close();
+    }
+
+    // 10c. RestClient: two calls against peer-closed TLS server return ConnectionClosed without SIGPIPE.
+    {
+      auto rest = RestClient::with_stream_factory(
+          "127.0.0.1", port, "", [&]() -> Result<std::unique_ptr<ByteStream>> {
+            auto s = TlsStream::connect("127.0.0.1", port, cfg);
+            if (!s) {
+              return std::unexpected(s.error());
+            }
+            return std::unique_ptr<ByteStream>(std::move(*s));
+          });
+      auto r1 = rest.auth_config();
+      CHECK(!r1.has_value() && r1.error().code == ErrorCode::ConnectionClosed);
+      auto r2 = rest.auth_config();
+      CHECK(!r2.has_value() && r2.error().code == ErrorCode::ConnectionClosed);
+    }
+
+    server.join();
+    (void)::close(listen_fd);
+    SSL_CTX_free(srv_ctx);
+    X509_free(cert);
+    EVP_PKEY_free(pkey);
   }
 
   return 0;

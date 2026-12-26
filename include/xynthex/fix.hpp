@@ -276,6 +276,7 @@ class FixClient {
   std::string sender_comp_id_;
   uint64_t next_out_seq_{1};
   std::string rx_buffer_;
+  bool closed_{false};
 };
 
 }  // namespace xynthex
