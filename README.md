@@ -22,6 +22,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 | `xynthex-cpp` | Xynthex Server | OpenAPI | SBE Schema | FIX 4.4 |
 |---|---|---|---|---|
+| `0.8.x` | `1.2.61` | `1.2.61` (24 trading + 12 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.7.x` | `1.2.61` | `1.2.61` (24 trading + 12 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.6.x` | `1.2.37` | `1.2.37` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.5.x` | `1.2.20` | `1.2.20` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
@@ -36,6 +37,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
   - **Account & Auth API** (`xynthex::AuthClient`, `xynthex::bootstrap_guest`): Synchronous HTTP/1.1 (`GET`/`POST`/`PATCH`/`DELETE`) over TLS for `/auth/health`, `/auth/config`, `/auth/openapi.json`, temporary guest onboarding (`create_guest()`, `logout()`), account preferences (`me()`, `update_account()`), test fund deposits (`deposit()` with client-side `0..=10^15` quanta validation), scoped API key lifecycle (`list_api_keys()`, `create_api_key()`, `revoke_api_key(id, allow_self)`), short-lived web gateway tokens (`gateway_token()`), and one-call `bootstrap_guest()` orchestration returning an active `AuthClient`, `UserView`, `CreatedApiKey`, and ready-to-use `RestClient`.
   - **REST API** (`xynthex::RestClient`): Synchronous HTTP/1.1 (`GET`/`POST`/`PUT`/`DELETE`) over TLS for `/auth/config`, `/api/v1/status`, `/api/v1/run`, paginated run history (`runs()` -> `GET /api/v1/runs`), instrument definitions (`InstrumentsAnswer::run_id`), L2 order books, trades, candles, reference data, marks, funding, equity, account summary (`account()`, including `ClosedTotals` via `collateral.closed`, `previous_run`, and `SettledRow::at_run_start`), paginated/filtered open positions (`positions()`, `position()` with optional Greeks), full REST order entry (place by `instrument` or `symbol`, replace/cancel/query by order ID or client order ID, mass cancel), triggers (list/place/cancel), fills (`fills(from, limit, adl, run_id)` with `FillsAnswer::run_id`), and session management.
   - **WebSocket** (`xynthex::WsClient`): Full RFC 6455 client over WSS with SHA-1/Base64 handshake verification, automatic `Ping`/`Pong` handling, market data and account subscriptions, session management with optional session takeover (`open_session(..., takeover = true)` / `sessionClosed` with `closeReason: "takenOver"`), order management (`postOnly`/`reduceOnly`), mass cancel (`massCancel`/`massCancelReport`/`massCancelRejected`), triggers, and report replay.
+  - **Composite Trading Actions** (`xynthex::RestTrading`, `xynthex::WsTrading`): Protocol-agnostic planners (`plan_close_position`, `plan_close_all`, `build_tp_sl_tickets`) and full REST + WebSocket parity for `close_position`, `close_all_positions`, multi-session `cancel_all_orders`, `place_tp_sl` with shared OCO group IDs and automatic leg-1 rollback on leg-2 rejection, safe `replace_triggers` (place new reduce-only legs first; keep old triggers intact on rejection), and strictly opt-in `place_triggers_again`.
   - **FIX 4.4** (`xynthex::FixClient`): Full SOH-delimited FIX 4.4 session and application client with `BeginString`/`BodyLength`/`CheckSum` validation, `ACC<account_id>` sender identity, sequence tracking, orders (`ExecInst` `"6"`/`"E"`/`"6 E"`, `OcoGroup` `20021`), cancels, replaces, mass cancel (`OrderMassCancelRequest` `q` / `OrderMassCancelReport` `r`), security lists, and account/liquidation reports.
   - **SBE Order Entry / FIXP** (`xynthex::SbeOeClient`): Binary low-latency order entry using SOFH (`0xEB50`) framing, FIXP session schema `2748` v0 (`Negotiate`/`Establish`/`Sequence`/`Retransmit`/`Terminate`), and Xynthex SBE schema `22617` v4 templates `100..130` (`NewOrder` `execInst`, `MassCancel` `107`, `MassCancelReport` `130`).
   - **SBE Market Data** (`xynthex::SbeMdClient`): Binary market data feed client using 4-byte little-endian length framing and Xynthex SBE schema `22617` v4 templates `1..24`.
@@ -84,6 +86,7 @@ flowchart LR
 | [`xynthex/rest.hpp`](./include/xynthex/rest.hpp) | `RestClient`, `AuthConfig`, `StatusAnswer`, `RunAnswer`, `RunRow`, `RunsAnswer`, `InstrumentDefinition`, `InstrumentsAnswer`, `BookAnswer`, `AccountAnswer`, `AccountPreviousRun`, `PositionsQuery`, `PositionsAnswer`, `PositionAnswer`, `PositionView`, `ClosedTotals`, `CollateralTotals`, `Liquidation`, `SettledRow`, `Greeks`, `PositionGreeks`, `UnderlyingGreeks`, `OrderAnswer`, `MassCancelAnswer`, `OrderView`, `FillsAnswer`, `SessionAnswer`, `NewOrderBody`, `ReplaceBody`, `PlaceTriggerBody`, `CandleQuery`, `url_encode` | Synchronous HTTP/1.1 + TLS client for `/auth/config` and `/api/v1/*` market data, run history (`runs()`), account (including `collateral.closed`), positions, order entry (by `instrument` or `symbol`), trigger, fill (`fills(..., adl, run_id)`), and session endpoints |
 | [`xynthex/auth.hpp`](./include/xynthex/auth.hpp) | `AuthClient`, `bootstrap_guest`, `GuestBootstrapOptions`, `GuestSession`, `AccountRole`, `KeyScope`, `UserKind`, `AuthHealth`, `PublicEndpoints`, `UserView`, `ApiKeyRecord`, `ApiKeyList`, `CreatedApiKey`, `GatewayToken`, `DepositAccepted`, `LoggedOut`, `Revoked`, `UpdateAccountBody`, `CreateApiKeyBody`, `DepositBody`, `kMaxDepositQuanta` | Account, session cookie, deposit, and scoped API key client for `/auth/*` plus one-call guest bootstrap |
 | [`xynthex/ws.hpp`](./include/xynthex/ws.hpp) | `WsClient`, `WsFrame`, `WsServerFrame`, `WsServerFrameKind`, `WsNewOrder`, `WsCancelOrder`, `WsReplaceOrder`, `WsPlaceTrigger` | RFC 6455 framing/handshake and typed Xynthex JSON WebSocket market-data and order-entry client |
+| [`xynthex/trading.hpp`](./include/xynthex/trading.hpp) | `RestTrading`, `WsTrading`, `plan_close_position`, `plan_close_all`, `build_tp_sl_tickets`, `CloseSkipReason`, `CloseOrderTicket`, `SkippedPosition`, `CloseAllPlan`, `TriggerTicket`, `TpSlRequest`, `ClosePositionResult`, `CloseAllResult`, `CancelAllResult`, `TpSlResult`, `ReplaceTriggersResult`, `PlaceAgainGroupResult` | Protocol-agnostic close/TP-SL planners and 6 composite trading actions over both REST and WebSocket |
 | [`xynthex/fix.hpp`](./include/xynthex/fix.hpp) | `FixClient`, `FixMessage`, `FixMsgKind`, `FixLogonAck`, `FixExecutionReport`, `FixMassCancelReport`, `FixNewOrderSingle`, `FixCancelOrder`, `FixReplaceOrder`, `FixMassCancelRequest` | FIX 4.4 frame codec, checksum validation, session state, and typed execution/report decoders |
 | [`xynthex/sbe.hpp`](./include/xynthex/sbe.hpp) | `SbeOeClient`, `SbeMdClient`, `SbeHeader`, `FixpMessage`, `SbeMdMessage`, `SbeOeMessage`, `SbeMassCancel`, `SbeMassCancelReport`, `encode_sofh_frame`, `encode_le4_frame` | SOFH and 4-byte LE framing, FIXP schema `2748` v0, SBE-MD (`1..24`), and SBE-OE (`100..130`) codecs |
 | [`xynthex/xynthex.hpp`](./include/xynthex/xynthex.hpp) | Umbrella include | Convenience header including all public `xynthex-cpp` headers |
@@ -122,24 +125,39 @@ Google OIDC sign-in (`/auth/google/login` and `/auth/google/callback`) is browse
 2. Open **Account -> API Keys** and create a key with the `account` scope (add `trade` if the same key will also trade).
 3. Pass that key to `xynthex::AuthClient::with_api_key("xynthex.quantstratum.com", 443, api_key)` to manage preferences, deposit test funds, and rotate or revoke keys programmatically.
 
-### Web-to-Client Action Mapping
+### Web Action Parity (Phase 1 & Phase 2)
 
-| Web App Action | HTTP Route | `xynthex-cpp` Call |
-|---|---|---|
-| Check auth service liveness | `GET /auth/health` | `auth.health()` |
-| Discover public endpoints & auth modes | `GET /auth/config` | `auth.config()` |
-| Fetch Auth OpenAPI 3.1 schema | `GET /auth/openapi.json` | `auth.openapi()` |
-| Continue as Guest (24h account) | `POST /auth/guest` | `auth.create_guest()` or `xynthex::bootstrap_guest(...)` |
-| Sign Out (deletes guest & revokes keys) | `POST /auth/logout` | `auth.logout()` |
-| View signed-in profile | `GET /auth/me` | `auth.me()` |
-| Change role or Cancel-on-Disconnect | `PATCH /auth/account` | `auth.update_account(UpdateAccountBody{...})` |
-| Deposit test USDC / XYZ funds | `POST /auth/deposit` | `auth.deposit(DepositBody{...})` |
-| List API keys | `GET /auth/api-keys` | `auth.list_api_keys()` |
-| Create scoped API key | `POST /auth/api-keys` | `auth.create_api_key(CreateApiKeyBody{...})` |
-| Revoke API key | `DELETE /auth/api-keys/{id}` | `auth.revoke_api_key(id, allow_self)` |
-| Mint 15-minute web gateway token | `POST /auth/gateway-token` | `auth.gateway_token()` (session only) |
-| Place / replace / cancel orders | `POST`/`PUT`/`DELETE /api/v1/orders` | `rest.place_order(...)`, `rest.replace_order_by_id(...)`, `rest.cancel_order_by_id(...)` |
-| Inspect account, positions & fills | `GET /api/v1/account`, `/positions`, `/fills` | `rest.account()`, `rest.positions(...)`, `rest.fills(...)` |
+| Phase | Web App Action | Transport / Route | `xynthex-cpp` Call |
+|---|---|---|---|
+| Phase 1 | Check auth service liveness | `GET /auth/health` | `auth.health()` |
+| Phase 1 | Discover public endpoints & auth modes | `GET /auth/config` | `auth.config()` |
+| Phase 1 | Fetch Auth OpenAPI 3.1 schema | `GET /auth/openapi.json` | `auth.openapi()` |
+| Phase 1 | Continue as Guest (24h account) | `POST /auth/guest` | `auth.create_guest()` or `xynthex::bootstrap_guest(...)` |
+| Phase 1 | Sign Out (deletes guest & revokes keys) | `POST /auth/logout` | `auth.logout()` |
+| Phase 1 | View signed-in profile | `GET /auth/me` | `auth.me()` |
+| Phase 1 | Change role or Cancel-on-Disconnect | `PATCH /auth/account` | `auth.update_account(UpdateAccountBody{...})` |
+| Phase 1 | Deposit test USDC / XYZ funds | `POST /auth/deposit` | `auth.deposit(DepositBody{...})` |
+| Phase 1 | List API keys | `GET /auth/api-keys` | `auth.list_api_keys()` |
+| Phase 1 | Create scoped API key | `POST /auth/api-keys` | `auth.create_api_key(CreateApiKeyBody{...})` |
+| Phase 1 | Revoke API key | `DELETE /auth/api-keys/{id}` | `auth.revoke_api_key(id, allow_self)` |
+| Phase 1 | Mint 15-minute web gateway token | `POST /auth/gateway-token` | `auth.gateway_token()` (session only) |
+| Phase 1 | Place / replace / cancel orders | `POST`/`PUT`/`DELETE /api/v1/orders` | `rest.place_order(...)`, `rest.replace_order_by_id(...)`, `rest.cancel_order_by_id(...)` |
+| Phase 1 | Inspect account, positions & fills | `GET /api/v1/account`, `/positions`, `/fills` | `rest.account()`, `rest.positions(...)`, `rest.fills(...)` |
+| Phase 2 | Plan single position close (pure) | Local | `xynthex::plan_close_position(pos, inst_meta, split_oversize)` |
+| Phase 2 | Plan close-all sweep (pure) | Local | `xynthex::plan_close_all(positions, instruments, filter, split_oversize)` |
+| Phase 2 | Build TP/SL trigger tickets (pure) | Local | `xynthex::build_tp_sl_tickets(TpSlRequest{...})` |
+| Phase 2 | Close single position at market | REST & WS | `rest_trading.close_position(...)` / `ws_trading.close_position(...)` |
+| Phase 2 | Close all derivative positions at market | REST & WS | `rest_trading.close_all_positions(...)` / `ws_trading.close_all_positions(...)` |
+| Phase 2 | Cancel all account orders (multi-session) | REST & WS | `rest_trading.cancel_all_orders(...)` / `ws_trading.cancel_all_orders(...)` |
+| Phase 2 | Place 1-leg or 2-leg OCO TP/SL triggers | REST & WS | `rest_trading.place_tp_sl(...)` / `ws_trading.place_tp_sl(...)` |
+| Phase 2 | Replace triggers (place new first, then cancel old) | REST & WS | `rest_trading.replace_triggers(...)` / `ws_trading.replace_triggers(...)` |
+| Phase 2 | Re-place lost triggers (strictly opt-in) | REST & WS | `rest_trading.place_triggers_again(...)` / `ws_trading.place_triggers_again(...)` |
+
+#### Trigger & OCO Venue Rules
+
+- **Session ownership**: A trigger can only be cancelled from the same session that placed it (the REST session if placed via REST, or the WebSocket session that placed it).
+- **OCO semantics**: The `oco` field is a shared OCO group identifier across sibling legs (`0` or omitted for a lone trigger; equal to the first leg's `clOrdId` for a 2-leg TP/SL pair). Only a firing leg causes the venue to cancel the rest of the OCO group; manually cancelling one leg of an OCO pair does **not** cancel the other leg.
+- **Opt-in re-placement**: `place_triggers_again` is strictly opt-in and never runs automatically.
 
 ## Installation
 
@@ -161,14 +179,14 @@ sudo apt-get install -y build-essential cmake ninja-build libssl-dev nlohmann-js
 brew install cmake ninja openssl@3 nlohmann-json
 ```
 
-### Option 1: CMake `FetchContent` (Recommended, pinned to `v0.7.3`)
+### Option 1: CMake `FetchContent` (Recommended, pinned to `v0.8.0`)
 
 ```cmake
 include(FetchContent)
 FetchContent_Declare(
   xynthex_cpp
   GIT_REPOSITORY https://github.com/quantstratum/xynthex-cpp.git
-  GIT_TAG v0.7.3
+  GIT_TAG v0.8.0
   GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(xynthex_cpp)
@@ -180,7 +198,7 @@ target_link_libraries(my_strategy PRIVATE xynthex::xynthex)
 
 ```sh
 git submodule add https://github.com/quantstratum/xynthex-cpp.git third_party/xynthex-cpp
-git -C third_party/xynthex-cpp checkout v0.7.3
+git -C third_party/xynthex-cpp checkout v0.8.0
 ```
 
 Then in your `CMakeLists.txt`:
@@ -256,6 +274,55 @@ int main() {
               << instruments->instruments.size() << " active, "
               << book->bids.size() << " bids\n";
   }
+}
+```
+
+### 1b. Composite Trading Actions (`RestTrading` / `WsTrading`)
+
+```cpp
+#include <xynthex/xynthex.hpp>
+#include <iostream>
+
+int main() {
+  xynthex::GuestBootstrapOptions opts;
+  opts.deposit_cash = 10'000'000'000LL;  // 10,000 USDC in 10^-6 quanta
+  opts.key_label = "cpp-composite-quickstart";
+
+  auto session = xynthex::bootstrap_guest("xynthex.quantstratum.com", 443, opts);
+  if (!session) {
+    std::cerr << "bootstrap_guest failed: " << session.error().message << '\n';
+    return 1;
+  }
+
+  xynthex::RestTrading trading(session->rest, 1000ULL);
+
+  // Cancel all resting orders across own session (mass cancel) and other sessions.
+  if (auto cancelled = trading.cancel_all_orders()) {
+    std::cout << "Mass cancelled: " << cancelled->mass_cancelled_count
+              << ", individual cancelled: " << cancelled->individual_cancelled.size() << '\n';
+  }
+
+  // Close all open derivative positions at market (skips flat and spot positions).
+  if (auto closed = trading.close_all_positions()) {
+    std::cout << "Close orders sent: " << closed->sent.size()
+              << ", skipped: " << closed->skipped.size() << '\n';
+  }
+
+  // Place a 2-leg OCO TP/SL pair (shared oco = first leg cl_ord_id; rolls back leg 1 if leg 2 fails).
+  auto tpsl = trading.place_tp_sl(xynthex::TpSlRequest{
+      .instrument = 1U,
+      .position_lots = 10,
+      .tp_level = xynthex::Uint128::from_u64(11000ULL),
+      .sl_level = xynthex::Uint128::from_u64(9000ULL),
+      .source = xynthex::TriggerSource::Mark,
+  });
+  if (tpsl && !tpsl->placed.empty()) {
+    std::cout << "Placed " << tpsl->placed.size()
+              << " trigger(s), OCO group=" << tpsl->oco_group << '\n';
+  }
+
+  // Clean up the temporary guest account and revoke its API keys.
+  (void)session->auth.logout();
 }
 ```
 
@@ -420,10 +487,11 @@ xynthex-cpp/
 │   ├── rest.hpp              # Synchronous HTTP/1.1 + TLS REST client
 │   ├── auth.hpp              # Account, session cookie, deposit, and API key client
 │   ├── ws.hpp                # RFC 6455 WebSocket + Xynthex JSON client
+│   ├── trading.hpp           # Composite trading actions (REST + WS) & pure planners
 │   ├── fix.hpp               # FIX 4.4 codec, session, and typed report decoders
 │   ├── sbe.hpp               # SOFH/4B-LE framing, FIXP 2748 v0, SBE 22617 v4 clients
 │   └── xynthex.hpp           # Umbrella header
-├── src/                      # Static library implementation (types, tls, rest, auth, ws, fix, sbe)
+├── src/                      # Static library implementation (types, tls, rest, auth, ws, trading, fix, sbe)
 ├── tests/                    # CTest unit test suite (mock streams + all five protocols)
 ├── rules/                    # C++23 engineering rules and coding standards
 ├── .github/workflows/        # Linux & macOS CI workflow (ci.yml)
@@ -442,7 +510,7 @@ make pre-push
 `make pre-push` runs three stages:
 
 1. `configure`: Configures CMake with Ninja in `Release` mode (`CMAKE_CXX_STANDARD=23`, `CMAKE_CXX_EXTENSIONS=OFF`).
-2. `build`: Compiles `xynthex` and all six test executables (`test_types`, `test_rest`, `test_auth`, `test_ws`, `test_fix`, `test_sbe`) under `-Wall -Wextra -Wpedantic -Werror`.
+2. `build`: Compiles `xynthex` and all seven test executables (`test_types`, `test_rest`, `test_auth`, `test_ws`, `test_trading`, `test_fix`, `test_sbe`) under `-Wall -Wextra -Wpedantic -Werror`.
 3. `test`: Executes the full CTest suite with `--output-on-failure`.
 
 GitHub Actions (`.github/workflows/ci.yml`) runs `make pre-push` on every push and pull request across both `ubuntu-latest` and `macos-latest`.
