@@ -11,7 +11,7 @@
 namespace xynthex {
 
 /// Target Xynthex server release that this client version is built and verified against.
-inline constexpr std::string_view kXynthexServerVersion = "1.2.62";
+inline constexpr std::string_view kXynthexServerVersion = "1.2.76";
 
 /// Categorized error codes returned by all xynthex-cpp operations.
 enum class ErrorCode : uint16_t {
@@ -128,7 +128,7 @@ struct Dec128 {
   [[nodiscard]] static Result<Dec128> from_string(std::string_view text);
 };
 
-/// Unified Xynthex reason codes (S1, 0..34).
+/// Unified Xynthex reason codes (S1, 0..35).
 enum class ReasonCode : uint8_t {
   UnknownInstrument = 0,
   NotActive = 1,
@@ -165,6 +165,7 @@ enum class ReasonCode : uint8_t {
   PostOnlyWouldCross = 32,
   ReduceOnlyWouldIncrease = 33,
   UnknownPosition = 34,
+  PositionSide = 35,
 };
 
 [[nodiscard]] std::string_view reason_code_name(ReasonCode code) noexcept;
@@ -197,9 +198,68 @@ enum class CancelReason : uint8_t {
 [[nodiscard]] std::optional<CancelReason> cancel_reason_from_u8(uint8_t raw) noexcept;
 [[nodiscard]] std::string_view cancel_reason_to_ws(CancelReason reason) noexcept;
 
+/// Why a trigger request was rejected (matches SBE TriggerRejected.reason 0..8).
+enum class TriggerReject : uint8_t {
+  UnknownAccount = 0,
+  UnknownInstrument = 1,
+  Invalid = 2,
+  DuplicateClOrdId = 3,
+  UnknownTrigger = 4,
+  NotOwner = 5,
+  Session = 6,
+  QuantityOutOfRange = 7,
+  PositionSide = 8,
+};
+
+[[nodiscard]] std::string_view trigger_reject_name(TriggerReject reason) noexcept;
+[[nodiscard]] inline std::string_view to_string(TriggerReject reason) noexcept {
+  return trigger_reject_name(reason);
+}
+[[nodiscard]] std::optional<TriggerReject> trigger_reject_from_u8(uint8_t raw) noexcept;
+
 /// Execution instruction bitmask flags for SBE NewOrder (101) execInst.
 inline constexpr uint8_t kExecInstPostOnly = 0x01U;
 inline constexpr uint8_t kExecInstReduceOnly = 0x02U;
+inline constexpr uint8_t kExecInstLongLeg = 0x04U;
+inline constexpr uint8_t kExecInstShortLeg = 0x08U;
+
+/// Account position mode (ADR 0028).
+enum class PositionMode : uint8_t {
+  OneWay = 0,
+  Hedge = 1,
+};
+
+/// Derivative position leg in hedge mode (ADR 0028).
+enum class PositionSide : uint8_t {
+  Long = 1,
+  Short = 2,
+};
+
+/// Reason a position mode change was rejected (HTTP 409 / WS positionModeRejected).
+enum class PositionModeRejectReason : uint8_t {
+  OpenPosition = 0,
+  LiveOrder = 1,
+  OpenTrigger = 2,
+  UnknownAccount = 3,
+};
+
+[[nodiscard]] std::string_view to_string(PositionMode mode) noexcept;
+[[nodiscard]] Result<PositionMode> parse_position_mode(std::string_view s);
+
+[[nodiscard]] std::string_view to_string(PositionSide side) noexcept;
+[[nodiscard]] Result<PositionSide> parse_position_side(std::string_view s);
+
+[[nodiscard]] std::string_view to_string(PositionModeRejectReason reason) noexcept;
+[[nodiscard]] std::optional<PositionModeRejectReason> parse_position_mode_reject_reason(
+    std::string_view s) noexcept;
+
+/// SBE uint8_t wire conversion for positionSide (0 = none, 1 = long, 2 = short).
+[[nodiscard]] uint8_t position_side_to_sbe(std::optional<PositionSide> side) noexcept;
+[[nodiscard]] Result<std::optional<PositionSide>> position_side_from_sbe(uint8_t raw);
+
+/// SBE NewOrder (101) execInst bitmask conversion for positionSide (0 = none, 4 = long, 8 = short).
+[[nodiscard]] uint8_t position_side_to_exec_inst(std::optional<PositionSide> side) noexcept;
+[[nodiscard]] Result<std::optional<PositionSide>> position_side_from_exec_inst(uint8_t exec_inst);
 
 /// Scope for mass cancel requests and reports.
 enum class MassCancelScope : uint8_t {
@@ -229,6 +289,10 @@ enum class Side : uint8_t {
 [[nodiscard]] std::string_view side_to_ws(Side side) noexcept;
 [[nodiscard]] char side_to_fix(Side side) noexcept;
 [[nodiscard]] Result<Side> side_from_ws(std::string_view s);
+
+/// FIX 4.4 PositionEffect (tag 77) helpers (Buy+Long='O', Buy+Short='C', Sell+Long='C', Sell+Short='O').
+[[nodiscard]] char position_effect_to_fix(Side side, PositionSide position_side) noexcept;
+[[nodiscard]] Result<PositionSide> position_side_from_fix(Side side, char position_effect);
 
 /// Order type.
 enum class OrdType : uint8_t {

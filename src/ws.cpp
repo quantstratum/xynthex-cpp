@@ -189,6 +189,28 @@ Result<WsServerFrame> parse_ws_server_frame(std::string_view assembled) {
     out.kind = ws_server_frame_kind(out.type);
     out.req_id = extract_optional_id(parsed, "reqId");
     out.cl_ord_id = extract_optional_id(parsed, "clOrdId");
+    if (const auto it = parsed.find("positionSide"); it != parsed.end() && it->is_string()) {
+      if (auto ps = parse_position_side(it->get_ref<const std::string&>())) {
+        out.position_side = *ps;
+      }
+    }
+    if (const auto it = parsed.find("positionMode"); it != parsed.end() && it->is_string()) {
+      if (auto pm = parse_position_mode(it->get_ref<const std::string&>())) {
+        out.position_mode = *pm;
+      }
+    } else if (out.kind == WsServerFrameKind::PositionModeChanged) {
+      if (const auto it = parsed.find("mode"); it != parsed.end() && it->is_string()) {
+        if (auto pm = parse_position_mode(it->get_ref<const std::string&>())) {
+          out.position_mode = *pm;
+        }
+      }
+    }
+    if (out.kind == WsServerFrameKind::PositionModeRejected) {
+      if (const auto it = parsed.find("reason"); it != parsed.end() && it->is_string()) {
+        out.position_mode_reject_reason =
+            parse_position_mode_reject_reason(it->get_ref<const std::string&>());
+      }
+    }
     out.payload = std::move(parsed);
     return out;
   } catch (const std::exception& ex) {
@@ -357,6 +379,8 @@ WsServerFrameKind ws_server_frame_kind(std::string_view type_name) noexcept {
   if (type_name == "collateral") return WsServerFrameKind::Collateral;
   if (type_name == "massCancelReport") return WsServerFrameKind::MassCancelReport;
   if (type_name == "massCancelRejected") return WsServerFrameKind::MassCancelRejected;
+  if (type_name == "positionModeChanged") return WsServerFrameKind::PositionModeChanged;
+  if (type_name == "positionModeRejected") return WsServerFrameKind::PositionModeRejected;
   return WsServerFrameKind::Unknown;
 }
 
@@ -910,6 +934,9 @@ Result<void> WsClient::new_order(const WsNewOrder& req) {
   if (req.reduce_only) {
     msg["reduceOnly"] = true;
   }
+  if (req.position_side.has_value()) {
+    msg["positionSide"] = to_string(*req.position_side);
+  }
   return send_json(msg);
 }
 
@@ -951,7 +978,7 @@ Result<void> WsClient::place_trigger(const WsPlaceTrigger& req) {
   if (req.ord_type == OrdType::Limit && effective_tif == TimeInForce::None) {
     effective_tif = TimeInForce::Gtc;
   }
-  const nlohmann::json msg = {
+  nlohmann::json msg = {
       {"type", "placeTrigger"},
       {"reqId", std::to_string(req.req_id)},
       {"clOrdId", std::to_string(req.cl_ord_id)},
@@ -967,6 +994,9 @@ Result<void> WsClient::place_trigger(const WsPlaceTrigger& req) {
       {"reduceOnly", req.reduce_only},
       {"oco", std::to_string(req.oco)},
   };
+  if (req.position_side.has_value()) {
+    msg["positionSide"] = to_string(*req.position_side);
+  }
   return send_json(msg);
 }
 
@@ -994,6 +1024,15 @@ Result<void> WsClient::mass_cancel(uint64_t req_id, std::optional<uint32_t> inst
   if (triggers) {
     msg["triggers"] = true;
   }
+  return send_json(msg);
+}
+
+Result<void> WsClient::set_position_mode(uint64_t req_id, PositionMode mode) {
+  const nlohmann::json msg = {
+      {"type", "setPositionMode"},
+      {"reqId", std::to_string(req_id)},
+      {"mode", to_string(mode)},
+  };
   return send_json(msg);
 }
 

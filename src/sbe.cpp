@@ -538,7 +538,7 @@ Result<FixpMessage> decode_fixp_message(std::span<const uint8_t> sbe_bytes) {
 }
 
 // ============================================================================
-// SBE-MD Encoding / Decoding (Schema 22617, Version 4, IDs 1..24)
+// SBE-MD Encoding / Decoding (Schema 22617, Version 5, IDs 1..24)
 // ============================================================================
 
 std::vector<uint8_t> encode_sbe_md_logon(std::string_view token) {
@@ -945,8 +945,21 @@ Result<SbeMdMessage> decode_sbe_md_message(std::span<const uint8_t> sbe_bytes) {
 }
 
 // ============================================================================
-// SBE-OE Encoding / Decoding (Schema 22617, Version 4, IDs 100..130)
+// SBE-OE Encoding / Decoding (Schema 22617, Version 5, IDs 100..130)
 // ============================================================================
+
+namespace {
+
+Result<std::optional<PositionSide>> decode_v5_position_side(const SbeHeader& hdr,
+                                                            std::span<const uint8_t> blk,
+                                                            size_t offset) {
+  if (hdr.version < 5U || hdr.block_length <= offset) {
+    return std::nullopt;
+  }
+  return position_side_from_sbe(blk[offset]);
+}
+
+}  // namespace
 
 std::vector<uint8_t> encode_sbe_credentials(const SbeCredentials& msg) {
   auto buf = begin_sbe_message(5U, 100U, kXynthexSchemaId, kXynthexVersion);
@@ -965,7 +978,9 @@ std::vector<uint8_t> encode_sbe_new_order(const SbeNewOrder& msg) {
   buf[kSbeHeaderSize + 21U] = sbe_wire_ord_type(msg.ord_type);
   write_ticks128(buf, kSbeHeaderSize + 22U, msg.price);
   buf[kSbeHeaderSize + 38U] = sbe_wire_tif(msg.tif);
-  buf[kSbeHeaderSize + 39U] = msg.exec_inst;
+  const uint8_t exec_inst =
+      static_cast<uint8_t>(msg.exec_inst | position_side_to_exec_inst(msg.position_side));
+  buf[kSbeHeaderSize + 39U] = exec_inst;
   return buf;
 }
 
@@ -1007,6 +1022,14 @@ Result<SbeNewOrder> decode_sbe_new_order(std::span<const uint8_t> sbe_bytes) {
     return std::unexpected(Error::make(ErrorCode::ParseError, "invalid SBE NewOrder tif"));
   }
 
+  const uint8_t exec_inst = hdr->block_length >= 40U ? blk[39U] : uint8_t{0U};
+  std::optional<PositionSide> pos_side;
+  if (hdr->version >= 5U && hdr->block_length >= 40U) {
+    auto ps = position_side_from_exec_inst(exec_inst);
+    if (!ps) return std::unexpected(ps.error());
+    pos_side = *ps;
+  }
+
   return SbeNewOrder{
       .cl_ord_id = read_u64_le(blk, 0U),
       .instrument = read_u32_le(blk, 8U),
@@ -1015,7 +1038,8 @@ Result<SbeNewOrder> decode_sbe_new_order(std::span<const uint8_t> sbe_bytes) {
       .ord_type = ord_type,
       .price = read_ticks128(blk, 22U),
       .tif = tif,
-      .exec_inst = hdr->block_length >= 40U ? blk[39U] : uint8_t{0U},
+      .exec_inst = exec_inst,
+      .position_side = pos_side,
   };
 }
 
@@ -1044,7 +1068,7 @@ std::vector<uint8_t> encode_sbe_report_replay_request(uint64_t from) {
 }
 
 std::vector<uint8_t> encode_sbe_place_trigger(const SbePlaceTrigger& msg) {
-  auto buf = begin_sbe_message(66U, 105U, kXynthexSchemaId, kXynthexVersion);
+  auto buf = begin_sbe_message(67U, 105U, kXynthexSchemaId, kXynthexVersion);
   write_u64_le(buf, kSbeHeaderSize + 0U, msg.cl_ord_id);
   write_u32_le(buf, kSbeHeaderSize + 8U, msg.instrument);
   buf[kSbeHeaderSize + 12U] = sbe_wire_side(msg.side);
@@ -1057,6 +1081,7 @@ std::vector<uint8_t> encode_sbe_place_trigger(const SbePlaceTrigger& msg) {
   buf[kSbeHeaderSize + 56U] = sbe_wire_tif(msg.tif);
   buf[kSbeHeaderSize + 57U] = msg.reduce_only ? 1U : 0U;
   write_u64_le(buf, kSbeHeaderSize + 58U, msg.oco);
+  buf[kSbeHeaderSize + 66U] = position_side_to_sbe(msg.position_side);
   return buf;
 }
 
@@ -1102,39 +1127,61 @@ Result<SbeOeMessage> decode_sbe_oe_message(std::span<const uint8_t> sbe_bytes) {
     }
     case 111U: {
       if (auto ok = require_block(*hdr, sbe_bytes, 115U); !ok) return std::unexpected(ok.error());
+      auto ps = decode_v5_position_side(*hdr, blk, 115U);
+      if (!ps) return std::unexpected(ps.error());
       return SbeOrderAccepted{read_ord_hdr(blk), read_u64_le(blk, 87U), read_u32_le(blk, 95U),
-                              read_ticks128(blk, 99U)};
+                              read_ticks128(blk, 99U), *ps};
     }
     case 112U: {
       if (auto ok = require_block(*hdr, sbe_bytes, 103U); !ok) return std::unexpected(ok.error());
+      auto ps = decode_v5_position_side(*hdr, blk, 103U);
+      if (!ps) return std::unexpected(ps.error());
       auto text = read_var_string(sbe_bytes, cursor);
       if (!text) return std::unexpected(text.error());
       return SbeOrderRejected{read_ord_hdr(blk),   read_u64_le(blk, 87U), read_u32_le(blk, 95U),
-                              read_u16_le(blk, 99U), read_u16_le(blk, 101U), std::move(*text)};
+                              read_u16_le(blk, 99U), read_u16_le(blk, 101U), std::move(*text), *ps};
     }
     case 113U: {
       if (auto ok = require_block(*hdr, sbe_bytes, 136U); !ok) return std::unexpected(ok.error());
+      auto ps = decode_v5_position_side(*hdr, blk, 136U);
+      if (!ps) return std::unexpected(ps.error());
       return SbeFill{read_ord_hdr(blk), read_u64_le(blk, 87U), blk[95U], read_ticks128(blk, 96U),
-                     read_u64_le(blk, 112U), read_quanta128(blk, 120U)};
+                     read_u64_le(blk, 112U), read_quanta128(blk, 120U), *ps};
     }
     case 114U: {
       if (auto ok = require_block(*hdr, sbe_bytes, 89U); !ok) return std::unexpected(ok.error());
-      return SbeOrderDone{read_ord_hdr(blk), blk[87U], blk[88U]};
+      uint64_t req_ref = 0ULL;
+      uint32_t req_session = 0U;
+      std::optional<PositionSide> ps;
+      if (hdr->version >= 5U && hdr->block_length >= 102U) {
+        req_ref = read_u64_le(blk, 89U);
+        req_session = read_u32_le(blk, 97U);
+        auto parsed_ps = position_side_from_sbe(blk[101U]);
+        if (!parsed_ps) return std::unexpected(parsed_ps.error());
+        ps = *parsed_ps;
+      }
+      return SbeOrderDone{read_ord_hdr(blk), blk[87U], blk[88U], req_ref, req_session, ps};
     }
     case 115U: {
       if (auto ok = require_block(*hdr, sbe_bytes, 123U); !ok) return std::unexpected(ok.error());
+      auto ps = decode_v5_position_side(*hdr, blk, 123U);
+      if (!ps) return std::unexpected(ps.error());
       return SbeOrderReplaced{read_ord_hdr(blk), read_u64_le(blk, 87U), read_u32_le(blk, 95U),
-                              read_ticks128(blk, 99U), read_u64_le(blk, 115U)};
+                              read_ticks128(blk, 99U), read_u64_le(blk, 115U), *ps};
     }
     case 116U: {
       if (auto ok = require_block(*hdr, sbe_bytes, 103U); !ok) return std::unexpected(ok.error());
+      auto ps = decode_v5_position_side(*hdr, blk, 103U);
+      if (!ps) return std::unexpected(ps.error());
       return SbeReplaceRejected{read_ord_hdr(blk), read_u64_le(blk, 87U), read_u32_le(blk, 95U),
-                                read_u16_le(blk, 99U), read_u16_le(blk, 101U)};
+                                read_u16_le(blk, 99U), read_u16_le(blk, 101U), *ps};
     }
     case 117U: {
       if (auto ok = require_block(*hdr, sbe_bytes, 101U); !ok) return std::unexpected(ok.error());
+      auto ps = decode_v5_position_side(*hdr, blk, 101U);
+      if (!ps) return std::unexpected(ps.error());
       return SbeCancelRejected{read_ord_hdr(blk), read_u64_le(blk, 87U), read_u32_le(blk, 95U),
-                               read_u16_le(blk, 99U)};
+                               read_u16_le(blk, 99U), *ps};
     }
     case 118U: {
       if (auto ok = require_block(*hdr, sbe_bytes, 28U); !ok) return std::unexpected(ok.error());
@@ -1157,9 +1204,11 @@ Result<SbeOeMessage> decode_sbe_oe_message(std::span<const uint8_t> sbe_bytes) {
     }
     case 122U: {
       if (auto ok = require_block(*hdr, sbe_bytes, 71U); !ok) return std::unexpected(ok.error());
+      auto ps = decode_v5_position_side(*hdr, blk, 71U);
+      if (!ps) return std::unexpected(ps.error());
       return SbeAdlClose{read_rpt_hdr(blk), read_u32_le(blk, 33U), blk[37U],
                          read_u64_le(blk, 38U), read_i64_le(blk, 46U),
-                         read_quanta128(blk, 54U), blk[70U] != 0U};
+                         read_quanta128(blk, 54U), blk[70U] != 0U, *ps};
     }
     case 123U: {
       if (auto ok = require_block(*hdr, sbe_bytes, 35U); !ok) return std::unexpected(ok.error());
@@ -1171,6 +1220,8 @@ Result<SbeOeMessage> decode_sbe_oe_message(std::span<const uint8_t> sbe_bytes) {
     }
     case 125U: {
       if (auto ok = require_block(*hdr, sbe_bytes, 119U); !ok) return std::unexpected(ok.error());
+      auto ps = decode_v5_position_side(*hdr, blk, 119U);
+      if (!ps) return std::unexpected(ps.error());
       return SbeTriggerAccepted{
           .rpt = read_rpt_hdr(blk),
           .req_ref = read_u64_le(blk, 33U),
@@ -1188,6 +1239,7 @@ Result<SbeOeMessage> decode_sbe_oe_message(std::span<const uint8_t> sbe_bytes) {
           .tif = blk[109U],
           .reduce_only = blk[110U] != 0U,
           .oco = read_u64_le(blk, 111U),
+          .position_side = *ps,
       };
     }
     case 126U: {

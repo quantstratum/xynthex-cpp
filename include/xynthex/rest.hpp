@@ -150,6 +150,7 @@ struct OpenOrder {
   uint64_t cum_qty{0};
   std::string status{};
   nlohmann::json raw{};
+  std::optional<PositionSide> position_side{};
 };
 
 /// Response from `GET /api/v1/orders`.
@@ -163,6 +164,7 @@ struct OrderView {
   std::optional<OpenOrder> order;
   std::vector<nlohmann::json> reports;
   nlohmann::json raw;
+  std::optional<PositionSide> position_side{};
 };
 
 /// Response from REST order and trigger mutation endpoints (HTTP 200 or 202).
@@ -177,6 +179,7 @@ struct OrderAnswer {
   std::optional<uint64_t> leaves;
   std::vector<nlohmann::json> reports;
   nlohmann::json raw;
+  std::optional<PositionSide> position_side{};
 };
 
 /// Response from `DELETE /api/v1/orders` (HTTP 200 or 202).
@@ -247,6 +250,7 @@ struct SettledRow {
   Int128 cash{};
   std::optional<std::string> at_run_start;
   nlohmann::json raw;
+  std::optional<PositionSide> position_side{};
 };
 
 /// First- and second-order option sensitivities (v1.2.1).
@@ -292,6 +296,7 @@ struct PositionView {
   std::optional<Int128> mm;
   std::optional<PositionGreeks> greeks;
   nlohmann::json raw;
+  std::optional<PositionSide> position_side{};
 };
 
 /// Previous run PnL summary on `GET /api/v1/account` (v1.2.12).
@@ -303,7 +308,17 @@ struct AccountPreviousRun {
   nlohmann::json raw;
 };
 
-/// Response from `GET /api/v1/account` (v1.2.1; previous_run added in v1.2.12).
+/// Response from `GET /api/v1/account/position-mode` and `PUT /api/v1/account/position-mode`.
+struct PositionModeAnswer {
+  PositionMode mode{PositionMode::OneWay};
+  nlohmann::json raw{};
+};
+
+/// Extract a typed PositionModeRejectReason from a RestClient::set_position_mode error (HTTP 409).
+[[nodiscard]] std::optional<PositionModeRejectReason> position_mode_reject_reason(
+    const Error& err) noexcept;
+
+/// Response from `GET /api/v1/account` (v1.2.1; previous_run added in v1.2.12; position_mode in v1.2.76).
 struct AccountAnswer {
   uint64_t seq{0};
   uint64_t t{0};
@@ -313,6 +328,7 @@ struct AccountAnswer {
   std::vector<SettledRow> settled;
   std::optional<AccountPreviousRun> previous_run;
   nlohmann::json raw;
+  std::optional<PositionMode> position_mode{};
 };
 
 /// Optional query parameters for `GET /api/v1/positions` (v1.2.1).
@@ -358,6 +374,7 @@ struct NewOrderBody {
   std::optional<TimeInForce> tif{};
   bool post_only{false};
   bool reduce_only{false};
+  std::optional<PositionSide> position_side{};
 };
 
 /// Request body for `PUT /api/v1/orders/{orderId}` and `PUT /api/v1/client-orders/{clOrdId}`.
@@ -382,6 +399,7 @@ struct PlaceTriggerBody {
   /// Shared OCO group identifier across sibling legs (omit or 0 if none).
   /// Manually cancelling one leg does not cancel the other.
   std::optional<uint64_t> oco;
+  std::optional<PositionSide> position_side{};
 };
 
 /// URL-encode a query parameter or path segment (RFC 3986 unreserved characters).
@@ -466,8 +484,10 @@ class RestClient {
   [[nodiscard]] Result<SessionAnswer> session() const;
   [[nodiscard]] Result<SessionAnswer> close_session() const;
 
-  // Account & Positions (v1.2.1)
+  // Account & Positions (v1.2.1; position mode added in v1.2.76)
   [[nodiscard]] Result<AccountAnswer> account() const;
+  [[nodiscard]] Result<PositionModeAnswer> position_mode() const;
+  [[nodiscard]] Result<PositionModeAnswer> set_position_mode(PositionMode mode) const;
   [[nodiscard]] Result<PositionsAnswer> positions(const PositionsQuery& query = {}) const;
   [[nodiscard]] Result<PositionAnswer> position(
       std::string_view position_id, std::optional<bool> include_greeks = std::nullopt) const;

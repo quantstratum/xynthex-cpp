@@ -207,6 +207,15 @@ Result<FixExecutionReport> parse_execution_report(const FixMessage& msg) {
   r.price = get_or_empty(msg, 44U);
   r.text = get_or_empty(msg, 58U);
   r.oco_group = get_or_empty(msg, 20021U);
+  if (auto pe = msg.get(77U); pe.has_value() && pe->size() == 1U) {
+    r.position_effect = (*pe)[0];
+    if (r.side == "1" || r.side == "2") {
+      const Side s = (r.side == "1") ? Side::Buy : Side::Sell;
+      if (auto ps = position_side_from_fix(s, *r.position_effect)) {
+        r.position_side = *ps;
+      }
+    }
+  }
   r.raw = msg;
   return r;
 }
@@ -497,6 +506,10 @@ Result<void> FixClient::new_order_single(const FixNewOrderSingle& req) {
   }
   if (req.oco_group.has_value() && *req.oco_group != 0ULL) {
     fields.push_back(FixField{20021U, std::to_string(*req.oco_group)});
+  }
+  if (req.position_side.has_value()) {
+    fields.push_back(
+        FixField{77U, std::string(1U, position_effect_to_fix(req.side, *req.position_side))});
   }
   return send_message("D", fields);
 }

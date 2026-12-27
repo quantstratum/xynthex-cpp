@@ -80,33 +80,33 @@ int main() {
     CHECK(std::get<FixpSequence>(*msg).next_seq_no == 42ULL);
   }
 
-  // 2. SBE-OE outbound block lengths & offsets (100..107, schema version 4)
+  // 2. SBE-OE outbound block lengths & offsets (100..107, schema version 5)
   {
-    CHECK(kXynthexVersion == 4U);
-    CHECK(kSbeSchemaVersion == 4U);
+    CHECK(kXynthexVersion == 5U);
+    CHECK(kSbeSchemaVersion == 5U);
 
     const auto creds = encode_sbe_credentials({77U, CancelOnDisconnect::On, "tok"});
     auto h = decode_sbe_header(creds);
     CHECK(h && h->block_length == 5U && h->template_id == 100U && h->schema_id == 22617U &&
-           h->version == 4U);
+           h->version == 5U);
     CHECK(creds.size() == 8U + 5U + 2U + 3U);
 
     const auto no = encode_sbe_new_order({1001ULL, 5U, Side::Buy, 10ULL, OrdType::Limit,
                                           Uint128::from_u64(10050ULL), TimeInForce::Gtc,
                                           static_cast<uint8_t>(kExecInstPostOnly | kExecInstReduceOnly)});
     h = decode_sbe_header(no);
-    CHECK(h && h->block_length == 40U && h->template_id == 101U && h->version == 4U);
+    CHECK(h && h->block_length == 40U && h->template_id == 101U && h->version == 5U);
     CHECK(no.size() == 8U + 40U);
     CHECK(no[8U + 12U] == 0U);  // side = Buy (0-based wire enum)
     CHECK(no[8U + 21U] == 0U);  // ordType = Limit (0-based wire enum)
     CHECK(no[8U + 38U] == 0U);  // tif = GTC (0-based wire enum)
     CHECK(no[8U + 39U] == 0x03U);  // execInst = postOnly | reduceOnly
 
-    // Decode v4 NewOrder (blockLength 40)
-    auto dec_no_v4 = decode_sbe_new_order(no);
-    CHECK(dec_no_v4.has_value());
-    CHECK(dec_no_v4->cl_ord_id == 1001ULL && dec_no_v4->instrument == 5U &&
-          dec_no_v4->exec_inst == 0x03U);
+    // Decode v5 NewOrder (blockLength 40)
+    auto dec_no_v5 = decode_sbe_new_order(no);
+    CHECK(dec_no_v5.has_value());
+    CHECK(dec_no_v5->cl_ord_id == 1001ULL && dec_no_v5->instrument == 5U &&
+          dec_no_v5->exec_inst == 0x03U && !dec_no_v5->position_side.has_value());
 
     // Backwards-compatible decode of v3 NewOrder (blockLength 39)
     std::vector<uint8_t> no_v3(no.begin(), no.begin() + 8 + 39);
@@ -114,12 +114,13 @@ int main() {
     put_u16(no_v3, 6U, 3U);
     auto dec_no_v3 = decode_sbe_new_order(no_v3);
     CHECK(dec_no_v3.has_value());
-    CHECK(dec_no_v3->cl_ord_id == 1001ULL && dec_no_v3->exec_inst == 0U);
+    CHECK(dec_no_v3->cl_ord_id == 1001ULL && dec_no_v3->exec_inst == 0U &&
+          !dec_no_v3->position_side.has_value());
 
     // MassCancel (107), blockLength = 7
     const auto mc = encode_sbe_mass_cancel({MassCancelScope::Instrument, 42U, MassCancelSide::Sell, true});
     h = decode_sbe_header(mc);
-    CHECK(h && h->block_length == 7U && h->template_id == 107U && h->version == 4U);
+    CHECK(h && h->block_length == 7U && h->template_id == 107U && h->version == 5U);
     CHECK(mc.size() == 8U + 7U);
     CHECK(mc[8U + 0U] == 1U);   // scope = Instrument
     CHECK(mc[8U + 1U] == 42U);  // instrument LE byte 0
@@ -142,13 +143,14 @@ int main() {
                                               OrdType::Limit, Uint128::from_u64(9490ULL),
                                               TimeInForce::Gtc, true, 0ULL});
     h = decode_sbe_header(pt);
-    CHECK(h && h->block_length == 66U && h->template_id == 105U && pt.size() == 74U);
+    CHECK(h && h->block_length == 67U && h->template_id == 105U && pt.size() == 75U);
     CHECK(pt[8U + 12U] == 1U);  // side = Sell
     CHECK(pt[8U + 21U] == 1U);  // source = Mark
     CHECK(pt[8U + 22U] == 1U);  // op = AtOrBelow
     CHECK(pt[8U + 39U] == 0U);  // ordType = Limit
     CHECK(pt[8U + 56U] == 0U);  // tif = GTC
     CHECK(pt[8U + 57U] == 1U);  // reduceOnly = true
+    CHECK(pt[8U + 66U] == 0U);  // positionSide = none
 
     const auto sub_defs = encode_sbe_md_subscribe({1U, SubScope::Definitions, {}});
     CHECK(sub_defs[8U + 4U] == 3U);  // Definitions = 3
@@ -623,6 +625,190 @@ int main() {
     SSL_CTX_free(srv_ctx);
     X509_free(cert);
     EVP_PKEY_free(pkey);
+  }
+
+  // 8. Issue #28: SBE Schema v5 hedge mode encode/decode & v4 backward compatibility
+  {
+    // 8a. NewOrder (101) with execInst leg bits (4=long, 8=short)
+    const auto no_long = encode_sbe_new_order({
+        .cl_ord_id = 3001ULL,
+        .instrument = 2U,
+        .side = Side::Buy,
+        .qty = 5ULL,
+        .ord_type = OrdType::Limit,
+        .price = Uint128::from_u64(10100ULL),
+        .tif = TimeInForce::Gtc,
+        .exec_inst = kExecInstPostOnly,
+        .position_side = PositionSide::Long,
+    });
+    CHECK(no_long.size() == 8U + 40U);
+    CHECK(no_long[8U + 39U] == static_cast<uint8_t>(kExecInstPostOnly | kExecInstLongLeg));
+    auto dec_long = decode_sbe_new_order(no_long);
+    CHECK(dec_long.has_value() && dec_long->position_side == PositionSide::Long &&
+          dec_long->exec_inst == static_cast<uint8_t>(kExecInstPostOnly | kExecInstLongLeg));
+
+    const auto no_short = encode_sbe_new_order({
+        .cl_ord_id = 3002ULL,
+        .instrument = 2U,
+        .side = Side::Sell,
+        .qty = 5ULL,
+        .ord_type = OrdType::Market,
+        .price = Uint128::from_u64(0ULL),
+        .tif = TimeInForce::Ioc,
+        .exec_inst = kExecInstReduceOnly,
+        .position_side = PositionSide::Short,
+    });
+    CHECK(no_short[8U + 39U] == static_cast<uint8_t>(kExecInstReduceOnly | kExecInstShortLeg));
+    auto dec_short = decode_sbe_new_order(no_short);
+    CHECK(dec_short.has_value() && dec_short->position_side == PositionSide::Short);
+
+    // Conflicting leg bits (4 | 8) rejected on v5 decode
+    auto no_bad = no_short;
+    no_bad[8U + 39U] = static_cast<uint8_t>(kExecInstLongLeg | kExecInstShortLeg);
+    auto dec_bad = decode_sbe_new_order(no_bad);
+    CHECK(!dec_bad.has_value() && dec_bad.error().code == ErrorCode::ParseError);
+
+    // 8b. PlaceTrigger (105) v5 blockLength=67, positionSide @66
+    const auto pt_short = encode_sbe_place_trigger({
+        .cl_ord_id = 3003ULL,
+        .instrument = 2U,
+        .side = Side::Buy,
+        .qty = 5ULL,
+        .source = TriggerSource::Mark,
+        .op = TriggerOp::AtOrAbove,
+        .level = Uint128::from_u64(10500ULL),
+        .ord_type = OrdType::Market,
+        .price = Uint128::from_u64(0ULL),
+        .tif = TimeInForce::Gtc,
+        .reduce_only = true,
+        .oco = 99ULL,
+        .position_side = PositionSide::Short,
+    });
+    auto pt_hdr = decode_sbe_header(pt_short);
+    CHECK(pt_hdr && pt_hdr->block_length == 67U && pt_hdr->version == 5U);
+    CHECK(pt_short.size() == 8U + 67U && pt_short[8U + 66U] == 2U);
+
+    // 8c. All v5 inbound reports with positionSide
+    // 111 OrderAccepted (116B, @115)
+    auto oa5 = make_sbe(116U, 111U, kXynthexSchemaId, 5U);
+    oa5[8U + 115U] = 1U;  // Long
+    auto dec_oa5 = decode_sbe_oe_message(oa5);
+    CHECK(dec_oa5.has_value() &&
+          std::get<SbeOrderAccepted>(*dec_oa5).position_side == PositionSide::Long);
+
+    // 112 OrderRejected (104B, @103 + varString text)
+    std::vector<uint8_t> orj5(8U + 104U + 2U + 4U, 0U);
+    put_u16(orj5, 0U, 104U);
+    put_u16(orj5, 2U, 112U);
+    put_u16(orj5, 4U, kXynthexSchemaId);
+    put_u16(orj5, 6U, 5U);
+    put_u16(orj5, 8U + 99U, static_cast<uint16_t>(ReasonCode::PositionSide));
+    orj5[8U + 103U] = 2U;  // Short
+    put_u16(orj5, 8U + 104U, 4U);
+    std::memcpy(orj5.data() + 8U + 106U, "leg!", 4U);
+    auto dec_orj5 = decode_sbe_oe_message(orj5);
+    CHECK(dec_orj5.has_value());
+    const auto& rj5 = std::get<SbeOrderRejected>(*dec_orj5);
+    CHECK(rj5.reason == 35U && rj5.position_side == PositionSide::Short && rj5.text == "leg!");
+
+    // 113 Fill (137B, @136)
+    auto fill5 = make_sbe(137U, 113U, kXynthexSchemaId, 5U);
+    fill5[8U + 136U] = 1U;
+    auto dec_fill5 = decode_sbe_oe_message(fill5);
+    CHECK(dec_fill5.has_value() &&
+          std::get<SbeFill>(*dec_fill5).position_side == PositionSide::Long);
+
+    // 114 OrderDone (102B: reqRef @89, reqSession @97, positionSide @101)
+    auto done5 = make_sbe(102U, 114U, kXynthexSchemaId, 5U);
+    done5[8U + 87U] = 1U;
+    done5[8U + 88U] = static_cast<uint8_t>(CancelReason::Requested);
+    put_u64(done5, 8U + 89U, 77777ULL);
+    put_u32(done5, 8U + 97U, 42U);
+    done5[8U + 101U] = 2U;  // Short
+    auto dec_done5 = decode_sbe_oe_message(done5);
+    CHECK(dec_done5.has_value());
+    const auto& d5 = std::get<SbeOrderDone>(*dec_done5);
+    CHECK(d5.req_ref == 77777ULL && d5.req_session == 42U &&
+          d5.position_side == PositionSide::Short);
+
+    // 115 OrderReplaced (124B, @123)
+    auto rep5 = make_sbe(124U, 115U, kXynthexSchemaId, 5U);
+    rep5[8U + 123U] = 1U;
+    auto dec_rep5 = decode_sbe_oe_message(rep5);
+    CHECK(dec_rep5.has_value() &&
+          std::get<SbeOrderReplaced>(*dec_rep5).position_side == PositionSide::Long);
+
+    // 116 ReplaceRejected (104B, @103)
+    auto rrj5 = make_sbe(104U, 116U, kXynthexSchemaId, 5U);
+    rrj5[8U + 103U] = 2U;
+    auto dec_rrj5 = decode_sbe_oe_message(rrj5);
+    CHECK(dec_rrj5.has_value() &&
+          std::get<SbeReplaceRejected>(*dec_rrj5).position_side == PositionSide::Short);
+
+    // 117 CancelRejected (102B, @101)
+    auto crj5 = make_sbe(102U, 117U, kXynthexSchemaId, 5U);
+    crj5[8U + 101U] = 1U;
+    auto dec_crj5 = decode_sbe_oe_message(crj5);
+    CHECK(dec_crj5.has_value() &&
+          std::get<SbeCancelRejected>(*dec_crj5).position_side == PositionSide::Long);
+
+    // 122 AdlClose (72B, @71)
+    auto adl5 = make_sbe(72U, 122U, kXynthexSchemaId, 5U);
+    adl5[8U + 71U] = 2U;
+    auto dec_adl5 = decode_sbe_oe_message(adl5);
+    CHECK(dec_adl5.has_value() &&
+          std::get<SbeAdlClose>(*dec_adl5).position_side == PositionSide::Short);
+
+    // 125 TriggerAccepted (120B, @119)
+    auto ta5 = make_sbe(120U, 125U, kXynthexSchemaId, 5U);
+    ta5[8U + 119U] = 1U;
+    auto dec_ta5 = decode_sbe_oe_message(ta5);
+    CHECK(dec_ta5.has_value() &&
+          std::get<SbeTriggerAccepted>(*dec_ta5).position_side == PositionSide::Long);
+
+    // 126 TriggerRejected with reason 8 (TriggerReject::PositionSide)
+    auto tr5 = make_sbe(54U, 126U, kXynthexSchemaId, 5U);
+    tr5[8U + 53U] = static_cast<uint8_t>(TriggerReject::PositionSide);
+    auto dec_tr5 = decode_sbe_oe_message(tr5);
+    CHECK(dec_tr5.has_value());
+    const auto& trj5 = std::get<SbeTriggerRejected>(*dec_tr5);
+    CHECK(trj5.reason == 8U && trigger_reject_from_u8(trj5.reason) == TriggerReject::PositionSide);
+
+    // 8d. SBE v4 backward compatibility (especially OrderRejected.text after 103B block!)
+    std::vector<uint8_t> orj4(8U + 103U + 2U + 5U, 0U);
+    put_u16(orj4, 0U, 103U);
+    put_u16(orj4, 2U, 112U);
+    put_u16(orj4, 4U, kXynthexSchemaId);
+    put_u16(orj4, 6U, 4U);
+    put_u16(orj4, 8U + 99U, 7U);
+    put_u16(orj4, 8U + 103U, 5U);
+    std::memcpy(orj4.data() + 8U + 105U, "v4msg", 5U);
+    auto dec_orj4 = decode_sbe_oe_message(orj4);
+    CHECK(dec_orj4.has_value());
+    const auto& rj4 = std::get<SbeOrderRejected>(*dec_orj4);
+    CHECK(rj4.reason == 7U && !rj4.position_side.has_value() && rj4.text == "v4msg");
+
+    auto oa4 = make_sbe(115U, 111U, kXynthexSchemaId, 4U);
+    auto dec_oa4 = decode_sbe_oe_message(oa4);
+    CHECK(dec_oa4.has_value() && !std::get<SbeOrderAccepted>(*dec_oa4).position_side.has_value());
+
+    auto fill4 = make_sbe(136U, 113U, kXynthexSchemaId, 4U);
+    auto dec_fill4 = decode_sbe_oe_message(fill4);
+    CHECK(dec_fill4.has_value() && !std::get<SbeFill>(*dec_fill4).position_side.has_value());
+
+    auto done4 = make_sbe(89U, 114U, kXynthexSchemaId, 4U);
+    auto dec_done4 = decode_sbe_oe_message(done4);
+    CHECK(dec_done4.has_value());
+    const auto& d4 = std::get<SbeOrderDone>(*dec_done4);
+    CHECK(d4.req_ref == 0ULL && d4.req_session == 0U && !d4.position_side.has_value());
+
+    auto adl4 = make_sbe(71U, 122U, kXynthexSchemaId, 4U);
+    auto dec_adl4 = decode_sbe_oe_message(adl4);
+    CHECK(dec_adl4.has_value() && !std::get<SbeAdlClose>(*dec_adl4).position_side.has_value());
+
+    auto ta4 = make_sbe(119U, 125U, kXynthexSchemaId, 4U);
+    auto dec_ta4 = decode_sbe_oe_message(ta4);
+    CHECK(dec_ta4.has_value() && !std::get<SbeTriggerAccepted>(*dec_ta4).position_side.has_value());
   }
 
   return 0;

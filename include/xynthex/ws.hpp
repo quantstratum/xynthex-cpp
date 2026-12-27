@@ -65,6 +65,7 @@ struct WsNewOrder {
   TimeInForce tif{TimeInForce::Gtc};
   bool post_only{false};
   bool reduce_only{false};
+  std::optional<PositionSide> position_side{};
 };
 
 /// Client `cancelOrder` payload.
@@ -104,6 +105,7 @@ struct WsPlaceTrigger {
   /// Shared OCO group identifier across sibling legs (0 if none).
   /// Manually cancelling one leg does not cancel the other.
   uint64_t oco{0};
+  std::optional<PositionSide> position_side{};
 };
 
 /// Typed server frame kind discriminator.
@@ -156,6 +158,8 @@ enum class WsServerFrameKind : uint8_t {
   Collateral,
   MassCancelReport,
   MassCancelRejected,
+  PositionModeChanged,
+  PositionModeRejected,
 };
 
 [[nodiscard]] WsServerFrameKind ws_server_frame_kind(std::string_view type_name) noexcept;
@@ -169,6 +173,14 @@ struct WsServerFrame {
   std::optional<std::string> req_id;
   /// Optional client order identifier echoed on server error frames (Xynthex 1.2.62+).
   std::optional<std::string> cl_ord_id;
+  /// Optional position mode carried on `accountSnapshot` (`positionMode`) and
+  /// `positionModeChanged` (`mode`) frames (Xynthex 1.2.76+).
+  std::optional<PositionMode> position_mode{};
+  /// Optional position leg carried on hedged order, fill, trigger, position, ADL,
+  /// and settled frames (Xynthex 1.2.76+).
+  std::optional<PositionSide> position_side{};
+  /// Optional reject reason carried on `positionModeRejected` frames (Xynthex 1.2.76+).
+  std::optional<PositionModeRejectReason> position_mode_reject_reason{};
 };
 
 /// Default maximum number of unread server frames buffered by the background reader.
@@ -229,6 +241,7 @@ class WsClient {
                                          std::optional<uint32_t> instrument = std::nullopt,
                                          std::optional<Side> side = std::nullopt,
                                          bool triggers = false);
+  [[nodiscard]] Result<void> set_position_mode(uint64_t req_id, PositionMode mode);
 
   /// Send a raw JSON frame (enforces 64 KiB max client frame size).
   [[nodiscard]] Result<void> send_json(const nlohmann::json& msg);

@@ -929,6 +929,104 @@ int main() {
         ws.close();
       }
     }
+
+    // 11. Issue #28: Hedge mode WS setPositionMode, answers, accountSnapshot.positionMode,
+    //     and positionSide on outbound orders/triggers and inbound frames.
+    {
+      auto mock = std::make_unique<MockStream>();
+      auto* raw = mock.get();
+
+      auto push_json = [&](std::string_view text) {
+        raw->push_rx(encode_ws_frame(
+            WsOpcode::Text,
+            std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(text.data()), text.size()),
+            false));
+      };
+
+      push_json(R"({"type":"accountSnapshot","seq":"10","positionMode":"hedge"})");
+      push_json(R"({"type":"positionModeChanged","reqRef":"50","reqSession":1,"mode":"hedge"})");
+      push_json(
+          R"({"type":"positionModeRejected","reqRef":"51","reqSession":1,"reason":"OpenPosition"})");
+      push_json(
+          R"({"type":"orderAccepted","reqRef":"52","orderId":"900","clOrdId":"700","positionSide":"long"})");
+
+      auto ws = WsClient::from_stream(std::move(mock));
+
+      CHECK(ws.set_position_mode(50ULL, PositionMode::Hedge).has_value());
+      CHECK(ws.set_position_mode(51ULL, PositionMode::OneWay).has_value());
+      CHECK(ws.new_order({
+                  .req_id = 52ULL,
+                  .cl_ord_id = 700ULL,
+                  .instrument = 2U,
+                  .side = Side::Buy,
+                  .qty = 3ULL,
+                  .ord_type = OrdType::Limit,
+                  .price = Uint128::from_u64(10000ULL),
+                  .tif = TimeInForce::Gtc,
+                  .position_side = PositionSide::Long,
+              })
+                .has_value());
+      CHECK(ws.place_trigger({
+                  .req_id = 53ULL,
+                  .cl_ord_id = 701ULL,
+                  .instrument = 2U,
+                  .side = Side::Sell,
+                  .qty = 3ULL,
+                  .source = TriggerSource::Mark,
+                  .op = TriggerOp::AtOrBelow,
+                  .level = Uint128::from_u64(9500ULL),
+                  .ord_type = OrdType::Market,
+                  .price = Uint128::from_u64(0ULL),
+                  .tif = TimeInForce::None,
+                  .reduce_only = true,
+                  .oco = 0ULL,
+                  .position_side = PositionSide::Long,
+              })
+                .has_value());
+
+      // Read & verify inbound frames
+      auto f1 = ws.read_server_frame();
+      CHECK(f1.has_value() && f1->kind == WsServerFrameKind::AccountSnapshot &&
+            f1->position_mode == PositionMode::Hedge);
+
+      auto f2 = ws.read_server_frame();
+      CHECK(f2.has_value() && f2->kind == WsServerFrameKind::PositionModeChanged &&
+            f2->position_mode == PositionMode::Hedge);
+
+      auto f3 = ws.read_server_frame();
+      CHECK(f3.has_value() && f3->kind == WsServerFrameKind::PositionModeRejected &&
+            f3->position_mode_reject_reason == PositionModeRejectReason::OpenPosition);
+
+      auto f4 = ws.read_server_frame();
+      CHECK(f4.has_value() && f4->kind == WsServerFrameKind::OrderAccepted &&
+            f4->position_side == PositionSide::Long);
+
+      // Decode outbound frames from tx buffer
+      MockStream tx_reader;
+      tx_reader.push_rx(raw->tx_bytes());
+
+      auto out1 = read_ws_frame(tx_reader);
+      CHECK(out1.has_value());
+      auto j1 = nlohmann::json::parse(out1->payload);
+      CHECK(j1["type"] == "setPositionMode" && j1["reqId"] == "50" && j1["mode"] == "hedge");
+
+      auto out2 = read_ws_frame(tx_reader);
+      CHECK(out2.has_value());
+      auto j2 = nlohmann::json::parse(out2->payload);
+      CHECK(j2["type"] == "setPositionMode" && j2["reqId"] == "51" && j2["mode"] == "oneWay");
+
+      auto out3 = read_ws_frame(tx_reader);
+      CHECK(out3.has_value());
+      auto j3 = nlohmann::json::parse(out3->payload);
+      CHECK(j3["type"] == "newOrder" && j3["positionSide"] == "long");
+
+      auto out4 = read_ws_frame(tx_reader);
+      CHECK(out4.has_value());
+      auto j4 = nlohmann::json::parse(out4->payload);
+      CHECK(j4["type"] == "placeTrigger" && j4["positionSide"] == "long");
+
+      ws.close();
+    }
   }
 
   return 0;

@@ -25,7 +25,7 @@ inline constexpr size_t kSbeMdMaxFrameBytes = 65536U;
 inline constexpr uint16_t kFixpSchemaId = 2748U;
 inline constexpr uint16_t kFixpVersion = 0U;
 inline constexpr uint16_t kXynthexSchemaId = 22617U;
-inline constexpr uint16_t kXynthexVersion = 4U;
+inline constexpr uint16_t kXynthexVersion = 5U;
 inline constexpr uint16_t kSbeSchemaVersion = kXynthexVersion;
 
 /// 8-byte little-endian SBE message header.
@@ -186,7 +186,7 @@ using FixpMessage =
 [[nodiscard]] std::string fixp_establishment_reject_name(uint8_t code);
 
 // ============================================================================
-// SBE-MD Templates (Schema 22617, Version 4, IDs 1..24)
+// SBE-MD Templates (Schema 22617, Version 5, IDs 1..24)
 // ============================================================================
 
 struct SbeMdLogon {
@@ -416,7 +416,7 @@ using SbeMdMessage =
 [[nodiscard]] Result<SbeMdMessage> decode_sbe_md_message(std::span<const uint8_t> sbe_bytes);
 
 // ============================================================================
-// SBE-OE Templates (Schema 22617, Version 4, IDs 100..130)
+// SBE-OE Templates (Schema 22617, Version 5, IDs 100..130)
 // ============================================================================
 
 /// Common 33-byte report header (`RPT_HDR`).
@@ -457,6 +457,7 @@ struct SbeNewOrder {
   Uint128 price{};
   TimeInForce tif{TimeInForce::Gtc};
   uint8_t exec_inst{0};
+  std::optional<PositionSide> position_side{};
 };
 
 struct SbeMassCancel {
@@ -494,6 +495,7 @@ struct SbePlaceTrigger {
   bool reduce_only{false};
   /// Shared OCO group identifier across sibling legs (0 if none).
   uint64_t oco{0};
+  std::optional<PositionSide> position_side{};
 };
 
 struct SbeSessionInfo {
@@ -509,6 +511,7 @@ struct SbeOrderAccepted {
   uint64_t req_ref{0};
   uint32_t req_session{0};
   Uint128 limit{};
+  std::optional<PositionSide> position_side{};
 };
 
 struct SbeOrderRejected {
@@ -518,6 +521,7 @@ struct SbeOrderRejected {
   uint16_t reason{0};
   uint16_t sub_code{0};
   std::string text;
+  std::optional<PositionSide> position_side{};
 };
 
 struct SbeFill {
@@ -527,12 +531,16 @@ struct SbeFill {
   Uint128 price{};
   uint64_t qty{0};
   Int128 fee{};
+  std::optional<PositionSide> position_side{};
 };
 
 struct SbeOrderDone {
   SbeOrderHeader ord;
   uint8_t terminal{0};
   uint8_t cancel_reason{0};
+  uint64_t req_ref{0};
+  uint32_t req_session{0};
+  std::optional<PositionSide> position_side{};
 };
 
 struct SbeOrderReplaced {
@@ -541,6 +549,7 @@ struct SbeOrderReplaced {
   uint32_t req_session{0};
   Uint128 price{};
   uint64_t qty{0};
+  std::optional<PositionSide> position_side{};
 };
 
 struct SbeReplaceRejected {
@@ -549,6 +558,7 @@ struct SbeReplaceRejected {
   uint32_t req_session{0};
   uint16_t reason{0};
   uint16_t sub_code{0};
+  std::optional<PositionSide> position_side{};
 };
 
 struct SbeCancelRejected {
@@ -556,6 +566,7 @@ struct SbeCancelRejected {
   uint64_t req_ref{0};
   uint32_t req_session{0};
   uint16_t reason{0};
+  std::optional<PositionSide> position_side{};
 };
 
 struct SbeEdgeReject {
@@ -590,6 +601,7 @@ struct SbeAdlClose {
   int64_t position{0};
   Int128 cash{};
   bool at_mark{false};
+  std::optional<PositionSide> position_side{};
 };
 
 struct SbeLiquidationStatus {
@@ -620,6 +632,7 @@ struct SbeTriggerAccepted {
   bool reduce_only{false};
   /// Shared OCO group identifier across sibling legs (0 if none).
   uint64_t oco{0};
+  std::optional<PositionSide> position_side{};
 };
 
 struct SbeTriggerRejected {

@@ -909,6 +909,107 @@ void test_rest_read_retry() {
   }
 }
 
+void test_hedge_mode_trading() {
+  const auto perp = make_inst(2U, "XYZ-PERP", "perpetual", 1ULL, 100ULL);
+  const std::vector<InstrumentDefinition> insts = {perp};
+
+  PositionView long_leg = make_pos(2U, 5);
+  long_leg.position_id = "2:long";
+  long_leg.position_side = PositionSide::Long;
+
+  PositionView short_leg = make_pos(2U, -3);
+  short_leg.position_id = "2:short";
+  short_leg.position_side = PositionSide::Short;
+
+  CHECK(position_key(long_leg) != position_key(short_leg));
+  CHECK(position_id_for(2U, PositionSide::Long) == "2:long");
+  CHECK(position_id_for(2U, PositionSide::Short) == "2:short");
+  CHECK(position_id_for(2U) == "2");
+
+  // 1. plan_close_all handles both hedged legs on the same instrument
+  const std::vector<PositionView> both_legs = {long_leg, short_leg};
+  auto close_all = plan_close_all(both_legs, insts);
+  CHECK(close_all.skipped.empty());
+  CHECK(close_all.tickets.size() == 2U);
+  CHECK(close_all.tickets[0].instrument == 2U && close_all.tickets[0].side == Side::Sell &&
+        close_all.tickets[0].qty == 5ULL && close_all.tickets[0].position_side == PositionSide::Long);
+  CHECK(close_all.tickets[1].instrument == 2U && close_all.tickets[1].side == Side::Buy &&
+        close_all.tickets[1].qty == 3ULL && close_all.tickets[1].position_side == PositionSide::Short);
+
+  // 2. build_tp_sl_tickets propagates position_side and validates sign mismatch
+  auto tp_sl_long = build_tp_sl_tickets(TpSlRequest{
+      .instrument = 2U,
+      .position_lots = 5,
+      .tp_level = Uint128::from_u64(11000ULL),
+      .sl_level = Uint128::from_u64(9000ULL),
+      .source = TriggerSource::Mark,
+      .position_side = PositionSide::Long,
+  });
+  CHECK(tp_sl_long.has_value() && tp_sl_long->size() == 2U);
+  CHECK((*tp_sl_long)[0].position_side == PositionSide::Long && (*tp_sl_long)[0].side == Side::Sell);
+  CHECK((*tp_sl_long)[1].position_side == PositionSide::Long && (*tp_sl_long)[1].side == Side::Sell);
+
+  auto bad_sign = build_tp_sl_tickets(TpSlRequest{
+      .instrument = 2U,
+      .position_lots = -5,
+      .tp_level = Uint128::from_u64(9000ULL),
+      .position_side = PositionSide::Long,
+  });
+  CHECK(!bad_sign.has_value() && bad_sign.error().code == ErrorCode::InvalidArgument);
+
+  // 3. RestTrading close_position with both legs: ambiguous without position_side, works with it
+  {
+    MockRestServer srv([](const CapturedHttpRequest& req) -> HttpReply {
+      if (req.method == "GET" && req.path.starts_with("/api/v1/positions")) {
+        return HttpReply{
+            200U,
+            R"({"seq":"1","t":"10","positions":[)"
+            R"({"positionId":"2:long","instrument":2,"positionSide":"long","lots":"5","basis":"0","realised":"0","fees":"0","funding":"0"},)"
+            R"({"positionId":"2:short","instrument":2,"positionSide":"short","lots":"-3","basis":"0","realised":"0","fees":"0","funding":"0"}]})",
+        };
+      }
+      if (req.method == "GET" && req.path.starts_with("/api/v1/instruments")) {
+        return HttpReply{
+            200U,
+            R"({"defSeq":"1","feedSeq":"1","releaseT":"1","instruments":[)"
+            R"({"instrument":2,"symbol":"XYZ-PERP","kind":"perpetual","minQty":"1","maxQty":"100"}]})",
+        };
+      }
+      if (req.method == "POST" && req.path == "/api/v1/orders") {
+        return HttpReply{200U, R"({"outcome":"accepted","orderId":"801","status":"filled"})"};
+      }
+      if (req.method == "POST" && req.path == "/api/v1/triggers") {
+        return HttpReply{200U, R"({"outcome":"accepted","triggerId":"901"})"};
+      }
+      return HttpReply{404U, R"({"reason":"NotFound"})"};
+    });
+
+    auto rest = srv.make_client();
+    RestTrading trading(rest, 500ULL);
+    // Ambiguous when both legs open and no position_side specified
+    auto ambig = trading.close_position(2U);
+    CHECK(!ambig.has_value() && ambig.error().code == ErrorCode::InvalidArgument);
+
+    // Close short leg explicitly
+    auto closed_short = trading.close_position(2U, false, PositionSide::Short);
+    CHECK(closed_short.has_value() && closed_short->sent.size() == 1U);
+    CHECK(closed_short->sent[0].side == Side::Buy && closed_short->sent[0].qty == 3ULL &&
+          closed_short->sent[0].position_side == PositionSide::Short);
+    CHECK(srv.requests.back().body["positionSide"] == "short");
+
+    // Place TP/SL for short leg
+    auto placed_tp = trading.place_tp_sl(TpSlRequest{
+        .instrument = 2U,
+        .position_lots = -3,
+        .tp_level = Uint128::from_u64(9000ULL),
+        .position_side = PositionSide::Short,
+    });
+    CHECK(placed_tp.has_value() && placed_tp->placed.size() == 1U &&
+          placed_tp->placed[0].position_side == PositionSide::Short);
+    CHECK(srv.requests.back().body["positionSide"] == "short");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -917,5 +1018,6 @@ int main() {
   test_rest_read_retry();
   test_rest_triggers();
   test_ws_trading();
+  test_hedge_mode_trading();
   return 0;
 }
