@@ -333,7 +333,7 @@ int main() {
     CHECK(last_req.find("DELETE /api/v1/session HTTP/1.1\r\n") == 0U);
 
     // 7. v1.2.1 endpoints: account, positions, position, fills(..., adl), Error param/detail, User-Agent
-    CHECK(last_req.find("User-Agent: xynthex-cpp/0.8.7\r\n") != std::string::npos);
+    CHECK(last_req.find("User-Agent: xynthex-cpp/0.8.8\r\n") != std::string::npos);
 
     // GET /api/v1/fills with adl=true
     next_status = "200 OK";
@@ -523,6 +523,66 @@ int main() {
     CHECK(acc_closed->collateral->closed->fees == Int128::from_i64(-1800LL));
     CHECK(acc_closed->collateral->closed->funding == Int128::from_i64(-450LL));
     CHECK(!acc->collateral->closed.has_value());
+
+    // 9b. Issue #24: 422 BookRefused preserves reports[0].text and reports[0].subCode
+    next_status = "422 Unprocessable Entity";
+    next_body =
+        R"({"outcome":"rejected","reason":"BookRefused","reports":[{"type":"orderRejected","reason":"BookRefused","subCode":13,"text":"InsufficientLiquidity"}]})";
+    auto refused_liq = client.place_order({
+        .cl_ord_id = 4001ULL,
+        .instrument = 1U,
+        .side = Side::Buy,
+        .qty = 10ULL,
+        .ord_type = OrdType::Limit,
+        .price = Uint128::from_u64(10000ULL),
+        .tif = TimeInForce::Fok,
+    });
+    CHECK(!refused_liq.has_value());
+    CHECK(refused_liq.error().code == ErrorCode::HttpError);
+    CHECK(refused_liq.error().detail_code == 422U);
+    CHECK(refused_liq.error().text == "InsufficientLiquidity");
+    CHECK(refused_liq.error().sub_code == 13U);
+    CHECK(refused_liq.error().message == "BookRefused (InsufficientLiquidity)");
+    CHECK(refused_liq.error().message.find("InsufficientLiquidity") != std::string::npos);
+
+    next_status = "422 Unprocessable Entity";
+    next_body =
+        R"({"outcome":"rejected","reason":"BookRefused","reports":[{"type":"orderRejected","reason":"BookRefused","subCode":4,"text":"SelfTradePrevention"}]})";
+    auto refused_stp = client.place_order({
+        .cl_ord_id = 4002ULL,
+        .instrument = 1U,
+        .side = Side::Sell,
+        .qty = 5ULL,
+        .ord_type = OrdType::Limit,
+        .price = Uint128::from_u64(10000ULL),
+        .tif = TimeInForce::Gtc,
+    });
+    CHECK(!refused_stp.has_value());
+    CHECK(refused_stp.error().code == ErrorCode::HttpError);
+    CHECK(refused_stp.error().detail_code == 422U);
+    CHECK(refused_stp.error().text == "SelfTradePrevention");
+    CHECK(refused_stp.error().sub_code == 4U);
+    CHECK(refused_stp.error().message == "BookRefused (SelfTradePrevention)");
+    CHECK(refused_stp.error().message.find("SelfTradePrevention") != std::string::npos);
+
+    // Error body without reports keeps text/sub_code as nullopt and message unchanged
+    next_status = "422 Unprocessable Entity";
+    next_body = R"({"outcome":"rejected","reason":"InsufficientCollateral"})";
+    auto refused_plain = client.place_order({
+        .cl_ord_id = 4003ULL,
+        .instrument = 1U,
+        .side = Side::Buy,
+        .qty = 100ULL,
+        .ord_type = OrdType::Limit,
+        .price = Uint128::from_u64(10000ULL),
+        .tif = TimeInForce::Gtc,
+    });
+    CHECK(!refused_plain.has_value());
+    CHECK(refused_plain.error().code == ErrorCode::HttpError);
+    CHECK(refused_plain.error().detail_code == 422U);
+    CHECK(!refused_plain.error().text.has_value());
+    CHECK(!refused_plain.error().sub_code.has_value());
+    CHECK(refused_plain.error().message == "InsufficientCollateral");
   }
 
   // 10. Issue #11: TlsStream and RestClient handle peer close without SIGPIPE and fail both
