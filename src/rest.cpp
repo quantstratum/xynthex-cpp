@@ -1630,7 +1630,8 @@ Result<PositionModeAnswer> RestClient::set_position_mode(PositionMode mode) cons
   const nlohmann::json payload = {
       {"mode", to_string(mode)},
   };
-  auto j = request_json("PUT", "/api/v1/account/position-mode", true, payload);
+  auto j = request_json("PUT", "/api/v1/account/position-mode", true,
+                        std::optional<nlohmann::json>(std::in_place, payload));
   if (!j) {
     return std::unexpected(j.error());
   }
