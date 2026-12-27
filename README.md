@@ -85,7 +85,7 @@ flowchart LR
 | [`xynthex/tls.hpp`](./include/xynthex/tls.hpp) | `ByteStream`, `TlsConfig`, `TlsStream` | Abstract synchronous stream interface and RAII OpenSSL 3 TLS transport with SNI and verification |
 | [`xynthex/rest.hpp`](./include/xynthex/rest.hpp) | `RestClient`, `AuthConfig`, `StatusAnswer`, `RunAnswer`, `RunRow`, `RunsAnswer`, `InstrumentDefinition`, `InstrumentsAnswer`, `BookAnswer`, `AccountAnswer`, `AccountPreviousRun`, `PositionsQuery`, `PositionsAnswer`, `PositionAnswer`, `PositionView`, `ClosedTotals`, `CollateralTotals`, `Liquidation`, `SettledRow`, `Greeks`, `PositionGreeks`, `UnderlyingGreeks`, `OrderAnswer`, `MassCancelAnswer`, `OrderView`, `FillsAnswer`, `SessionAnswer`, `NewOrderBody`, `ReplaceBody`, `PlaceTriggerBody`, `CandleQuery`, `url_encode` | Synchronous HTTP/1.1 + TLS client for `/auth/config` and `/api/v1/*` market data, run history (`runs()`), account (including `collateral.closed`), positions, order entry (by `instrument` or `symbol`), trigger, fill (`fills(..., adl, run_id)`), and session endpoints |
 | [`xynthex/auth.hpp`](./include/xynthex/auth.hpp) | `AuthClient`, `bootstrap_guest`, `GuestBootstrapOptions`, `GuestSession`, `AccountRole`, `KeyScope`, `UserKind`, `AuthHealth`, `PublicEndpoints`, `UserView`, `ApiKeyRecord`, `ApiKeyList`, `CreatedApiKey`, `GatewayToken`, `DepositAccepted`, `LoggedOut`, `Revoked`, `UpdateAccountBody`, `CreateApiKeyBody`, `DepositBody`, `kMaxDepositQuanta` | Account, session cookie, deposit, and scoped API key client for `/auth/*` plus one-call guest bootstrap |
-| [`xynthex/ws.hpp`](./include/xynthex/ws.hpp) | `WsClient`, `WsFrame`, `WsServerFrame`, `WsServerFrameKind`, `WsNewOrder`, `WsCancelOrder`, `WsReplaceOrder`, `WsPlaceTrigger` | RFC 6455 framing/handshake and typed Xynthex JSON WebSocket market-data and order-entry client |
+| [`xynthex/ws.hpp`](./include/xynthex/ws.hpp) | `WsClient`, `WsFrame`, `WsCloseInfo`, `WsServerFrame`, `WsServerFrameKind`, `WsNewOrder`, `WsCancelOrder`, `WsReplaceOrder`, `WsPlaceTrigger` | RFC 6455 framing/handshake and typed Xynthex JSON WebSocket market-data and order-entry client |
 | [`xynthex/trading.hpp`](./include/xynthex/trading.hpp) | `RestTrading`, `WsTrading`, `ReadRetryConfig`, `plan_close_position`, `plan_close_all`, `build_tp_sl_tickets`, `CloseSkipReason`, `CloseOrderTicket`, `SkippedPosition`, `CloseAllPlan`, `TriggerTicket`, `TpSlRequest`, `ClosePositionResult`, `CloseAllResult`, `CancelAllResult`, `TpSlResult`, `ReplaceTriggersResult`, `PlaceAgainGroupResult` | Protocol-agnostic close/TP-SL planners and 6 composite trading actions over both REST and WebSocket |
 | [`xynthex/fix.hpp`](./include/xynthex/fix.hpp) | `FixClient`, `FixMessage`, `FixMsgKind`, `FixLogonAck`, `FixExecutionReport`, `FixMassCancelReport`, `FixNewOrderSingle`, `FixCancelOrder`, `FixReplaceOrder`, `FixMassCancelRequest` | FIX 4.4 frame codec, checksum validation, session state, and typed execution/report decoders |
 | [`xynthex/sbe.hpp`](./include/xynthex/sbe.hpp) | `SbeOeClient`, `SbeMdClient`, `SbeHeader`, `FixpMessage`, `SbeMdMessage`, `SbeOeMessage`, `SbeMassCancel`, `SbeMassCancelReport`, `encode_sofh_frame`, `encode_le4_frame` | SOFH and 4-byte LE framing, FIXP schema `2748` v0, SBE-MD (`1..24`), and SBE-OE (`100..130`) codecs |
@@ -179,14 +179,14 @@ sudo apt-get install -y build-essential cmake ninja-build libssl-dev nlohmann-js
 brew install cmake ninja openssl@3 nlohmann-json
 ```
 
-### Option 1: CMake `FetchContent` (Recommended, pinned to `v0.8.8`)
+### Option 1: CMake `FetchContent` (Recommended, pinned to `v0.8.9`)
 
 ```cmake
 include(FetchContent)
 FetchContent_Declare(
   xynthex_cpp
   GIT_REPOSITORY https://github.com/quantstratum/xynthex-cpp.git
-  GIT_TAG v0.8.8
+  GIT_TAG v0.8.9
   GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(xynthex_cpp)
@@ -198,7 +198,7 @@ target_link_libraries(my_strategy PRIVATE xynthex::xynthex)
 
 ```sh
 git submodule add https://github.com/quantstratum/xynthex-cpp.git third_party/xynthex-cpp
-git -C third_party/xynthex-cpp checkout v0.8.8
+git -C third_party/xynthex-cpp checkout v0.8.9
 ```
 
 Then in your `CMakeLists.txt`:
@@ -335,6 +335,8 @@ The venue closes any WebSocket that does not answer a `Ping` with a `Pong` withi
 During a silent network cut (where the network stops carrying data without closing the TCP connection), sends continue to return success because the write only queues bytes in the local TCP/TLS buffer. A send that returns success does **not** prove that an order or request arrived at the venue; only the venue's reply (such as an order acknowledgement or execution report) does. To detect a silent cut, track the time since the last frame received from the server (heartbeats and `Ping` frames included): if nothing arrives for three heartbeat intervals as announced by the server (`3 * welcome.heartbeatMs`; about 3 seconds with the current venue, which announces `1000 ms`), treat the connection as dead, close the client, and reconnect.
 
 The unread server-frame queue is bounded by `max_queue`, which defaults to `xynthex::kDefaultWsMaxQueue` (`4096`) and can be configured via `WsClient::connect(host, port, path, tls_config, max_queue)` or `WsClient::from_stream(stream, max_queue)`. If the application reads more slowly than messages arrive and the queue reaches `max_queue`, `WsClient` clears the queued frames to keep memory bounded, closes the connection, and returns `ErrorCode::SlowConsumer` (`16`) on the next `read_server_frame()` and on every later send. An application that reads continuously will not hit this limit.
+
+When the server closes the connection with an RFC 6455 `Close` frame, `read_server_frame()` returns `ErrorCode::ConnectionClosed` with the status code and reason included in the error message, and `ws->close_info()` returns `std::optional<WsCloseInfo>` containing the parsed `code` and `reason` (or `std::nullopt` if the `Close` frame was empty or the peer dropped the connection without sending one). Inspect `ws->close_info()` before reconnecting: do **not** reconnect automatically after close code `4003` (for example `NotAuthorized:revoked` or `NotAuthorized:expired`), because the API key is no longer valid and repeated reconnect attempts will keep failing until credentials are rotated.
 
 ```cpp
 #include <xynthex/xynthex.hpp>

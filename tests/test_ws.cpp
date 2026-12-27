@@ -778,6 +778,157 @@ int main() {
       CHECK(order_received.load(std::memory_order_acquire));
       ws.close();
     }
+
+    // 10. Issue #26: preserve RFC 6455 Close frame code and reason on both
+    //     background reader (SocketStream) and direct stream (MockStream) paths.
+    {
+      auto make_close_payload = [](uint16_t code, std::string_view reason) {
+        std::vector<uint8_t> out(2U + reason.size());
+        out[0] = static_cast<uint8_t>((code >> 8U) & 0xFFU);
+        out[1] = static_cast<uint8_t>(code & 0xFFU);
+        if (!reason.empty()) {
+          std::memcpy(out.data() + 2U, reason.data(), reason.size());
+        }
+        return out;
+      };
+
+      // 10a. Background reader: Close frame with code 4003 and reason "NotAuthorized:revoked".
+      {
+        int fds[2] = {-1, -1};
+        CHECK(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+
+        auto ws = WsClient::from_stream(std::make_unique<SocketStream>(fds[0], 500U));
+        CHECK(!ws.close_info().has_value());
+
+        std::thread server([srv_fd = fds[1], &make_close_payload]() {
+          SocketStream srv(srv_fd, 500U);
+          const auto payload = make_close_payload(4003U, "NotAuthorized:revoked");
+          (void)srv.write_all(encode_ws_frame(WsOpcode::Close, payload, false));
+          srv.close();
+        });
+
+        auto rx = ws.read_server_frame();
+        server.join();
+
+        CHECK(!rx.has_value());
+        CHECK(rx.error().code == ErrorCode::ConnectionClosed);
+        CHECK(rx.error().message.find("4003") != std::string::npos);
+        CHECK(rx.error().message.find("NotAuthorized:revoked") != std::string::npos);
+        const auto info = ws.close_info();
+        CHECK(info.has_value());
+        CHECK(info->code == 4003U);
+        CHECK(info->reason == "NotAuthorized:revoked");
+        ws.close();
+      }
+
+      // 10b. Background reader: Close frame with empty payload -> ConnectionClosed, no close_info.
+      {
+        int fds[2] = {-1, -1};
+        CHECK(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+
+        auto ws = WsClient::from_stream(std::make_unique<SocketStream>(fds[0], 500U));
+
+        std::thread server([srv_fd = fds[1]]() {
+          SocketStream srv(srv_fd, 500U);
+          (void)srv.write_all(encode_ws_frame(WsOpcode::Close, {}, false));
+          srv.close();
+        });
+
+        auto rx = ws.read_server_frame();
+        server.join();
+
+        CHECK(!rx.has_value());
+        CHECK(rx.error().code == ErrorCode::ConnectionClosed);
+        CHECK(rx.error().message == "server sent websocket close frame");
+        CHECK(!ws.close_info().has_value());
+        ws.close();
+      }
+
+      // 10c. Background reader: peer cuts connection without Close frame -> ConnectionClosed, no close_info.
+      {
+        int fds[2] = {-1, -1};
+        CHECK(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+
+        auto ws = WsClient::from_stream(std::make_unique<SocketStream>(fds[0], 500U));
+
+        std::thread server([srv_fd = fds[1]]() {
+          SocketStream srv(srv_fd, 500U);
+          srv.close();
+        });
+
+        auto rx = ws.read_server_frame();
+        server.join();
+
+        CHECK(!rx.has_value());
+        CHECK(rx.error().code == ErrorCode::ConnectionClosed);
+        CHECK(!ws.close_info().has_value());
+        ws.close();
+      }
+
+      // 10d. Direct stream (MockStream): Close frame with code 4003 and reason "NotAuthorized:revoked".
+      {
+        auto mock = std::make_unique<MockStream>();
+        const auto payload = make_close_payload(4003U, "NotAuthorized:revoked");
+        mock->push_rx(encode_ws_frame(WsOpcode::Close, payload, false));
+
+        auto ws = WsClient::from_stream(std::move(mock));
+        CHECK(!ws.close_info().has_value());
+
+        auto rx = ws.read_server_frame();
+        CHECK(!rx.has_value());
+        CHECK(rx.error().code == ErrorCode::ConnectionClosed);
+        CHECK(rx.error().message.find("4003") != std::string::npos);
+        CHECK(rx.error().message.find("NotAuthorized:revoked") != std::string::npos);
+        const auto info = ws.close_info();
+        CHECK(info.has_value());
+        CHECK(info->code == 4003U);
+        CHECK(info->reason == "NotAuthorized:revoked");
+        ws.close();
+      }
+
+      // 10e. Direct stream (MockStream): Close frame with code only (empty reason).
+      {
+        auto mock = std::make_unique<MockStream>();
+        const auto payload = make_close_payload(1000U, "");
+        mock->push_rx(encode_ws_frame(WsOpcode::Close, payload, false));
+
+        auto ws = WsClient::from_stream(std::move(mock));
+        auto rx = ws.read_server_frame();
+        CHECK(!rx.has_value());
+        CHECK(rx.error().code == ErrorCode::ConnectionClosed);
+        CHECK(rx.error().message == "server sent websocket close frame (1000)");
+        const auto info = ws.close_info();
+        CHECK(info.has_value());
+        CHECK(info->code == 1000U);
+        CHECK(info->reason.empty());
+        ws.close();
+      }
+
+      // 10f. Direct stream (MockStream): Close frame with empty payload.
+      {
+        auto mock = std::make_unique<MockStream>();
+        mock->push_rx(encode_ws_frame(WsOpcode::Close, {}, false));
+
+        auto ws = WsClient::from_stream(std::move(mock));
+        auto rx = ws.read_server_frame();
+        CHECK(!rx.has_value());
+        CHECK(rx.error().code == ErrorCode::ConnectionClosed);
+        CHECK(rx.error().message == "server sent websocket close frame");
+        CHECK(!ws.close_info().has_value());
+        ws.close();
+      }
+
+      // 10g. Direct stream (MockStream): EOF without Close frame.
+      {
+        auto mock = std::make_unique<MockStream>();
+        auto ws = WsClient::from_stream(std::move(mock));
+        auto rx = ws.read_server_frame();
+        CHECK(!rx.has_value());
+        CHECK(rx.error().code == ErrorCode::ConnectionClosed);
+        CHECK(!ws.close_info().has_value());
+        ws.close();
+      }
+    }
   }
 
   return 0;

@@ -10,6 +10,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -32,6 +33,12 @@ struct WsFrame {
   bool fin{true};
   WsOpcode opcode{WsOpcode::Text};
   std::vector<uint8_t> payload;
+};
+
+/// Decoded RFC 6455 WebSocket Close frame status code and UTF-8 reason.
+struct WsCloseInfo {
+  uint16_t code{};
+  std::string reason{};
 };
 
 /// Compute RFC 6455 Sec-WebSocket-Accept from Sec-WebSocket-Key using SHA-1 + Base64.
@@ -228,6 +235,11 @@ class WsClient {
 
   /// Read the next Xynthex JSON server frame (automatically responds to Ping with Pong).
   [[nodiscard]] Result<WsServerFrame> read_server_frame();
+
+  /// Return the RFC 6455 close code and reason sent by the server, if a Close frame
+  /// carrying a 2-byte status code was received. Returns std::nullopt if the connection
+  /// is still open, was closed with an empty Close frame, or was dropped without a Close frame.
+  [[nodiscard]] std::optional<WsCloseInfo> close_info() const;
 
   /// Send a WebSocket close frame and close the underlying stream.
   void close() noexcept;

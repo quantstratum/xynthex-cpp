@@ -153,6 +153,30 @@ std::optional<std::string> extract_optional_id(const nlohmann::json& obj, const 
   return std::nullopt;
 }
 
+std::optional<WsCloseInfo> parse_ws_close_payload(std::span<const uint8_t> payload) {
+  if (payload.size() < 2U) {
+    return std::nullopt;
+  }
+  WsCloseInfo info{};
+  info.code = static_cast<uint16_t>((static_cast<uint16_t>(payload[0]) << 8U) |
+                                    static_cast<uint16_t>(payload[1]));
+  if (payload.size() > 2U) {
+    info.reason.assign(reinterpret_cast<const char*>(payload.data() + 2U), payload.size() - 2U);
+  }
+  return info;
+}
+
+std::string format_ws_close_error_message(const std::optional<WsCloseInfo>& info) {
+  if (!info.has_value()) {
+    return "server sent websocket close frame";
+  }
+  if (info->reason.empty()) {
+    return "server sent websocket close frame (" + std::to_string(info->code) + ")";
+  }
+  return "server sent websocket close frame (" + std::to_string(info->code) + ": " + info->reason +
+         ")";
+}
+
 Result<WsServerFrame> parse_ws_server_frame(std::string_view assembled) {
   try {
     nlohmann::json parsed = nlohmann::json::parse(assembled);
@@ -347,6 +371,7 @@ struct WsClient::Impl {
   std::condition_variable queue_cv;
   std::deque<Result<WsServerFrame>> queue;
   std::optional<Error> terminal_error;
+  std::optional<WsCloseInfo> close_info;
   std::atomic<bool> closed{false};
   std::atomic<bool> slow_consumer{false};
   std::atomic<bool> stop{false};
@@ -374,6 +399,21 @@ struct WsClient::Impl {
       std::lock_guard<std::mutex> qlock(queue_mutex);
       if (!terminal_error.has_value()) {
         terminal_error = std::move(err);
+      }
+    }
+    queue_cv.notify_all();
+  }
+
+  void record_close_frame(std::optional<WsCloseInfo> info) {
+    std::string msg = format_ws_close_error_message(info);
+    closed.store(true, std::memory_order_release);
+    {
+      std::lock_guard<std::mutex> qlock(queue_mutex);
+      if (info.has_value() && !close_info.has_value()) {
+        close_info = std::move(info);
+      }
+      if (!terminal_error.has_value()) {
+        terminal_error = Error::make(ErrorCode::ConnectionClosed, std::move(msg));
       }
     }
     queue_cv.notify_all();
@@ -491,8 +531,7 @@ struct WsClient::Impl {
           continue;
         }
         if (frame->opcode == WsOpcode::Close) {
-          record_terminal_error(
-              Error::make(ErrorCode::ConnectionClosed, "server sent websocket close frame"));
+          record_close_frame(parse_ws_close_payload(frame->payload));
           break;
         }
         if (frame->opcode == WsOpcode::Text || frame->opcode == WsOpcode::Continuation) {
@@ -758,9 +797,16 @@ Result<WsServerFrame> WsClient::read_server_frame() {
       continue;
     }
     if (frame->opcode == WsOpcode::Close) {
+      auto info = parse_ws_close_payload(frame->payload);
+      std::string msg = format_ws_close_error_message(info);
+      {
+        std::lock_guard<std::mutex> qlock(impl_->queue_mutex);
+        if (info.has_value() && !impl_->close_info.has_value()) {
+          impl_->close_info = std::move(info);
+        }
+      }
       impl_->closed.store(true, std::memory_order_release);
-      return std::unexpected(
-          Error::make(ErrorCode::ConnectionClosed, "server sent websocket close frame"));
+      return std::unexpected(Error::make(ErrorCode::ConnectionClosed, std::move(msg)));
     }
     if (frame->opcode == WsOpcode::Text || frame->opcode == WsOpcode::Continuation) {
       impl_->assembled.append(reinterpret_cast<const char*>(frame->payload.data()),
@@ -949,6 +995,14 @@ Result<void> WsClient::mass_cancel(uint64_t req_id, std::optional<uint32_t> inst
     msg["triggers"] = true;
   }
   return send_json(msg);
+}
+
+std::optional<WsCloseInfo> WsClient::close_info() const {
+  if (impl_ == nullptr) {
+    return std::nullopt;
+  }
+  std::lock_guard<std::mutex> qlock(impl_->queue_mutex);
+  return impl_->close_info;
 }
 
 void WsClient::close() noexcept {
