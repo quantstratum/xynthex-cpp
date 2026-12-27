@@ -85,6 +85,8 @@ struct FixExecutionReport {
   std::string text;           // 58
   std::string oco_group;      // 20021
   FixMessage raw;
+  std::optional<char> position_effect{};        // 77: 'O' or 'C'
+  std::optional<PositionSide> position_side{};  // derived from side (54) + position_effect (77)
 };
 
 /// Typed OrderCancelReject (35=9).
@@ -162,6 +164,7 @@ struct FixNewOrderSingle {
   std::optional<uint64_t> oco_group{};      // 20021: OCO group id (absent/0 for none)
   std::optional<std::string> account{};     // 1
   std::string transact_time{};              // 60 (auto-filled UTC if empty)
+  std::optional<PositionSide> position_side{};  // 77: O/C derived from side + position_side
 };
 
 /// Parameters for OrderMassCancelRequest (35=q).

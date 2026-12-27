@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <limits>
 
 namespace xynthex {
@@ -248,19 +249,19 @@ Result<Dec128> Dec128::from_string(std::string_view text) {
 }
 
 std::string_view reason_code_name(ReasonCode code) noexcept {
-  static constexpr std::array<std::string_view, 35> kNames = {
-      "UnknownInstrument",      "NotActive",          "DuplicateClOrdId",
-      "QuantityOutOfRange",     "ZeroPrice",          "ZeroQuantity",
-      "RateLimited",            "InsufficientCollateral", "AdmissionOther",
-      "NoOppositePrice",        "CollarOverflow",     "OrderIdExhausted",
-      "BookRefused",            "PriceBand",          "LeafRefused",
-      "UnknownOrder",           "NotOwner",           "SessionNotOpen",
-      "SessionAccountMismatch", "IngressFull",        "SessionLimit",
-      "InvalidClOrdId",         "InvalidPrice",       "InvalidQuantity",
-      "UnknownOrderRef",        "Unsupported",        "RunEnded",
-      "NotLoggedOn",            "NotAuthorized",      "UnknownAccount",
-      "NotExternal",            "ReduceOnly",         "PostOnlyWouldCross",
-      "ReduceOnlyWouldIncrease", "UnknownPosition",
+  static constexpr std::array<std::string_view, 36> kNames = {
+      "UnknownInstrument",       "NotActive",              "DuplicateClOrdId",
+      "QuantityOutOfRange",      "ZeroPrice",              "ZeroQuantity",
+      "RateLimited",             "InsufficientCollateral", "AdmissionOther",
+      "NoOppositePrice",         "CollarOverflow",         "OrderIdExhausted",
+      "BookRefused",             "PriceBand",              "LeafRefused",
+      "UnknownOrder",            "NotOwner",               "SessionNotOpen",
+      "SessionAccountMismatch",  "IngressFull",            "SessionLimit",
+      "InvalidClOrdId",          "InvalidPrice",           "InvalidQuantity",
+      "UnknownOrderRef",         "Unsupported",            "RunEnded",
+      "NotLoggedOn",             "NotAuthorized",          "UnknownAccount",
+      "NotExternal",             "ReduceOnly",             "PostOnlyWouldCross",
+      "ReduceOnlyWouldIncrease", "UnknownPosition",        "PositionSide",
   };
   const auto idx = static_cast<size_t>(code);
   if (idx < kNames.size()) {
@@ -270,8 +271,144 @@ std::string_view reason_code_name(ReasonCode code) noexcept {
 }
 
 std::optional<ReasonCode> reason_code_from_u16(uint16_t raw) noexcept {
-  if (raw <= 34U) {
+  if (raw <= 35U) {
     return static_cast<ReasonCode>(raw);
+  }
+  return std::nullopt;
+}
+
+std::string_view trigger_reject_name(TriggerReject reason) noexcept {
+  static constexpr std::array<std::string_view, 9> kNames = {
+      "UnknownAccount",   "UnknownInstrument", "Invalid",
+      "DuplicateClOrdId", "UnknownTrigger",    "NotOwner",
+      "Session",          "QuantityOutOfRange", "PositionSide",
+  };
+  const auto idx = static_cast<size_t>(reason);
+  if (idx < kNames.size()) {
+    return kNames[idx];
+  }
+  return "Unknown";
+}
+
+std::optional<TriggerReject> trigger_reject_from_u8(uint8_t raw) noexcept {
+  if (raw <= 8U) {
+    return static_cast<TriggerReject>(raw);
+  }
+  return std::nullopt;
+}
+
+std::string_view to_string(PositionMode mode) noexcept {
+  return mode == PositionMode::Hedge ? "hedge" : "oneWay";
+}
+
+Result<PositionMode> parse_position_mode(std::string_view s) {
+  std::string lower;
+  lower.reserve(s.size());
+  for (char ch : s) {
+    lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+  }
+  if (lower == "oneway") {
+    return PositionMode::OneWay;
+  }
+  if (lower == "hedge") {
+    return PositionMode::Hedge;
+  }
+  return std::unexpected(Error::make(ErrorCode::ParseError, "invalid position mode string"));
+}
+
+std::string_view to_string(PositionSide side) noexcept {
+  return side == PositionSide::Short ? "short" : "long";
+}
+
+Result<PositionSide> parse_position_side(std::string_view s) {
+  std::string lower;
+  lower.reserve(s.size());
+  for (char ch : s) {
+    lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+  }
+  if (lower == "long") {
+    return PositionSide::Long;
+  }
+  if (lower == "short") {
+    return PositionSide::Short;
+  }
+  return std::unexpected(Error::make(ErrorCode::ParseError, "invalid positionSide string"));
+}
+
+std::string_view to_string(PositionModeRejectReason reason) noexcept {
+  switch (reason) {
+    case PositionModeRejectReason::OpenPosition:
+      return "OpenPosition";
+    case PositionModeRejectReason::LiveOrder:
+      return "LiveOrder";
+    case PositionModeRejectReason::OpenTrigger:
+      return "OpenTrigger";
+    case PositionModeRejectReason::UnknownAccount:
+      return "UnknownAccount";
+  }
+  return "Unknown";
+}
+
+std::optional<PositionModeRejectReason> parse_position_mode_reject_reason(
+    std::string_view s) noexcept {
+  const size_t colon = s.find(':');
+  if (colon != std::string_view::npos) {
+    s = s.substr(0, colon);
+  }
+  if (s == "OpenPosition") {
+    return PositionModeRejectReason::OpenPosition;
+  }
+  if (s == "LiveOrder") {
+    return PositionModeRejectReason::LiveOrder;
+  }
+  if (s == "OpenTrigger") {
+    return PositionModeRejectReason::OpenTrigger;
+  }
+  if (s == "UnknownAccount") {
+    return PositionModeRejectReason::UnknownAccount;
+  }
+  return std::nullopt;
+}
+
+uint8_t position_side_to_sbe(std::optional<PositionSide> side) noexcept {
+  if (!side.has_value()) {
+    return 0U;
+  }
+  return static_cast<uint8_t>(*side);
+}
+
+Result<std::optional<PositionSide>> position_side_from_sbe(uint8_t raw) {
+  switch (raw) {
+    case 0U:
+      return std::nullopt;
+    case 1U:
+      return PositionSide::Long;
+    case 2U:
+      return PositionSide::Short;
+    default:
+      return std::unexpected(Error::make(ErrorCode::ParseError, "invalid SBE positionSide value"));
+  }
+}
+
+uint8_t position_side_to_exec_inst(std::optional<PositionSide> side) noexcept {
+  if (!side.has_value()) {
+    return 0U;
+  }
+  return *side == PositionSide::Long ? kExecInstLongLeg : kExecInstShortLeg;
+}
+
+Result<std::optional<PositionSide>> position_side_from_exec_inst(uint8_t exec_inst) {
+  const bool is_long = (exec_inst & kExecInstLongLeg) != 0U;
+  const bool is_short = (exec_inst & kExecInstShortLeg) != 0U;
+  if (is_long && is_short) {
+    return std::unexpected(
+        Error::make(ErrorCode::ParseError, "conflicting SBE execInst leg bits (long and short)"));
+  }
+  if (is_long) {
+    return PositionSide::Long;
+  }
+  if (is_short) {
+    return PositionSide::Short;
   }
   return std::nullopt;
 }
@@ -325,6 +462,23 @@ Result<Side> side_from_ws(std::string_view s) {
     return Side::Sell;
   }
   return std::unexpected(Error::make(ErrorCode::ParseError, "invalid side string"));
+}
+
+char position_effect_to_fix(Side side, PositionSide position_side) noexcept {
+  if (side == Side::Buy) {
+    return position_side == PositionSide::Long ? 'O' : 'C';
+  }
+  return position_side == PositionSide::Long ? 'C' : 'O';
+}
+
+Result<PositionSide> position_side_from_fix(Side side, char position_effect) {
+  if (position_effect == 'O') {
+    return side == Side::Buy ? PositionSide::Long : PositionSide::Short;
+  }
+  if (position_effect == 'C') {
+    return side == Side::Buy ? PositionSide::Short : PositionSide::Long;
+  }
+  return std::unexpected(Error::make(ErrorCode::ParseError, "invalid FIX PositionEffect value"));
 }
 
 std::string_view ord_type_to_ws(OrdType t) noexcept {

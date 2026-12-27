@@ -58,24 +58,26 @@ int main() {
     CHECK(!bad.has_value());
   }
 
-  // Unified ReasonCodes 0..34
+  // Unified ReasonCodes 0..35
   {
-    CHECK(kXynthexServerVersion == "1.2.62");
-    for (uint16_t i = 0; i <= 34U; ++i) {
+    CHECK(kXynthexServerVersion == "1.2.76");
+    for (uint16_t i = 0; i <= 35U; ++i) {
       const auto rc = reason_code_from_u16(i);
       CHECK(rc.has_value());
       CHECK(reason_code_name(*rc) != "Unknown");
       CHECK(to_string(*rc) == reason_code_name(*rc));
     }
-    CHECK(!reason_code_from_u16(35U).has_value());
+    CHECK(!reason_code_from_u16(36U).has_value());
     CHECK(reason_code_name(ReasonCode::UnknownInstrument) == "UnknownInstrument");
     CHECK(reason_code_name(ReasonCode::ReduceOnly) == "ReduceOnly");
     CHECK(reason_code_name(ReasonCode::PostOnlyWouldCross) == "PostOnlyWouldCross");
     CHECK(reason_code_name(ReasonCode::ReduceOnlyWouldIncrease) == "ReduceOnlyWouldIncrease");
     CHECK(reason_code_name(ReasonCode::UnknownPosition) == "UnknownPosition");
+    CHECK(reason_code_name(ReasonCode::PositionSide) == "PositionSide");
     CHECK(static_cast<uint8_t>(ReasonCode::PostOnlyWouldCross) == 32U);
     CHECK(static_cast<uint8_t>(ReasonCode::ReduceOnlyWouldIncrease) == 33U);
     CHECK(static_cast<uint8_t>(ReasonCode::UnknownPosition) == 34U);
+    CHECK(static_cast<uint8_t>(ReasonCode::PositionSide) == 35U);
 
     const auto err = Error::make(ErrorCode::HttpError, "UnknownPosition", 404U, "positionId",
                                  "no open position with id pos-99");
@@ -107,6 +109,8 @@ int main() {
 
     CHECK(kExecInstPostOnly == 0x01U);
     CHECK(kExecInstReduceOnly == 0x02U);
+    CHECK(kExecInstLongLeg == 0x04U);
+    CHECK(kExecInstShortLeg == 0x08U);
     CHECK((kExecInstPostOnly | kExecInstReduceOnly) == 0x03U);
     CHECK(static_cast<uint8_t>(MassCancelScope::All) == 0U);
     CHECK(static_cast<uint8_t>(MassCancelScope::Instrument) == 1U);
@@ -115,6 +119,77 @@ int main() {
     CHECK(static_cast<uint8_t>(MassCancelSide::Both) == 2U);
     CHECK(static_cast<uint8_t>(MassCancelOutcome::Applied) == 0U);
     CHECK(static_cast<uint8_t>(MassCancelOutcome::Rejected) == 1U);
+
+    // TriggerReject 0..8
+    for (uint8_t i = 0; i <= 8U; ++i) {
+      const auto tr = trigger_reject_from_u8(i);
+      CHECK(tr.has_value());
+      CHECK(trigger_reject_name(*tr) != "Unknown");
+      CHECK(to_string(*tr) == trigger_reject_name(*tr));
+    }
+    CHECK(!trigger_reject_from_u8(9U).has_value());
+    CHECK(static_cast<uint8_t>(TriggerReject::PositionSide) == 8U);
+    CHECK(trigger_reject_name(TriggerReject::PositionSide) == "PositionSide");
+
+    // Hedge mode types & helpers (PositionMode, PositionSide, PositionModeRejectReason)
+    CHECK(to_string(PositionMode::OneWay) == "oneWay");
+    CHECK(to_string(PositionMode::Hedge) == "hedge");
+    CHECK(parse_position_mode("oneWay").value() == PositionMode::OneWay);
+    CHECK(parse_position_mode("ONEWAY").value() == PositionMode::OneWay);
+    CHECK(parse_position_mode("hedge").value() == PositionMode::Hedge);
+    CHECK(parse_position_mode("HEDGE").value() == PositionMode::Hedge);
+    CHECK(!parse_position_mode("invalid").has_value());
+
+    CHECK(to_string(PositionSide::Long) == "long");
+    CHECK(to_string(PositionSide::Short) == "short");
+    CHECK(parse_position_side("long").value() == PositionSide::Long);
+    CHECK(parse_position_side("SHORT").value() == PositionSide::Short);
+    CHECK(!parse_position_side("both").has_value());
+
+    CHECK(to_string(PositionModeRejectReason::OpenPosition) == "OpenPosition");
+    CHECK(to_string(PositionModeRejectReason::LiveOrder) == "LiveOrder");
+    CHECK(to_string(PositionModeRejectReason::OpenTrigger) == "OpenTrigger");
+    CHECK(to_string(PositionModeRejectReason::UnknownAccount) == "UnknownAccount");
+    CHECK(parse_position_mode_reject_reason("OpenPosition") ==
+          PositionModeRejectReason::OpenPosition);
+    CHECK(parse_position_mode_reject_reason("LiveOrder:detail") ==
+          PositionModeRejectReason::LiveOrder);
+    CHECK(parse_position_mode_reject_reason("OpenTrigger") ==
+          PositionModeRejectReason::OpenTrigger);
+    CHECK(parse_position_mode_reject_reason("UnknownAccount") ==
+          PositionModeRejectReason::UnknownAccount);
+    CHECK(!parse_position_mode_reject_reason("SessionLimit").has_value());
+
+    // SBE positionSide & execInst leg bit helpers
+    CHECK(position_side_to_sbe(std::nullopt) == 0U);
+    CHECK(position_side_to_sbe(PositionSide::Long) == 1U);
+    CHECK(position_side_to_sbe(PositionSide::Short) == 2U);
+    CHECK(!position_side_from_sbe(0U).value().has_value());
+    CHECK(position_side_from_sbe(1U).value() == PositionSide::Long);
+    CHECK(position_side_from_sbe(2U).value() == PositionSide::Short);
+    CHECK(!position_side_from_sbe(3U).has_value());
+
+    CHECK(position_side_to_exec_inst(std::nullopt) == 0U);
+    CHECK(position_side_to_exec_inst(PositionSide::Long) == kExecInstLongLeg);
+    CHECK(position_side_to_exec_inst(PositionSide::Short) == kExecInstShortLeg);
+    CHECK(!position_side_from_exec_inst(0x03U).value().has_value());
+    CHECK(position_side_from_exec_inst(static_cast<uint8_t>(kExecInstPostOnly | kExecInstLongLeg))
+              .value() == PositionSide::Long);
+    CHECK(position_side_from_exec_inst(static_cast<uint8_t>(kExecInstReduceOnly | kExecInstShortLeg))
+              .value() == PositionSide::Short);
+    CHECK(!position_side_from_exec_inst(static_cast<uint8_t>(kExecInstLongLeg | kExecInstShortLeg))
+               .has_value());
+
+    // FIX PositionEffect (77) helpers
+    CHECK(position_effect_to_fix(Side::Buy, PositionSide::Long) == 'O');
+    CHECK(position_effect_to_fix(Side::Buy, PositionSide::Short) == 'C');
+    CHECK(position_effect_to_fix(Side::Sell, PositionSide::Long) == 'C');
+    CHECK(position_effect_to_fix(Side::Sell, PositionSide::Short) == 'O');
+    CHECK(position_side_from_fix(Side::Buy, 'O').value() == PositionSide::Long);
+    CHECK(position_side_from_fix(Side::Buy, 'C').value() == PositionSide::Short);
+    CHECK(position_side_from_fix(Side::Sell, 'C').value() == PositionSide::Long);
+    CHECK(position_side_from_fix(Side::Sell, 'O').value() == PositionSide::Short);
+    CHECK(!position_side_from_fix(Side::Buy, 'R').has_value());
   }
 
   // parse_u64 / parse_i64

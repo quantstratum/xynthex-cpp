@@ -2,7 +2,7 @@
 
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![Release](https://img.shields.io/github/v/release/quantstratum/xynthex-cpp)](https://github.com/quantstratum/xynthex-cpp/releases)
-[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.62-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.62)
+[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.76-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.76)
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-blue.svg)](./CMakeLists.txt)
 [![CMake](https://img.shields.io/badge/cmake-4%2B-064F8C.svg)](./CMakeLists.txt)
 [![Stars](https://img.shields.io/github/stars/quantstratum/xynthex-cpp.svg)](https://github.com/quantstratum/xynthex-cpp/stargazers)
@@ -22,6 +22,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 | `xynthex-cpp` | Xynthex Server | OpenAPI | SBE Schema | FIX 4.4 |
 |---|---|---|---|---|
+| `0.9.x` | `1.2.76` | `1.2.76` (25 trading + 12 auth paths) | `22617` v5 / FIXP `2748` v0 | `FIX.4.4` + `77`/`q`/`r`/`20021` |
 | `0.8.x` | `1.2.62` | `1.2.62` (24 trading + 12 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.7.x` | `1.2.61` | `1.2.61` (24 trading + 12 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.6.x` | `1.2.37` | `1.2.37` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
@@ -33,14 +34,14 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 ## Key Features
 
-- **Account & API Key Management + All Five Xynthex TLS Gateways (Xynthex v1.2.62)**:
+- **Account & API Key Management + All Five Xynthex TLS Gateways (Xynthex v1.2.76)**:
   - **Account & Auth API** (`xynthex::AuthClient`, `xynthex::bootstrap_guest`): Synchronous HTTP/1.1 (`GET`/`POST`/`PATCH`/`DELETE`) over TLS for `/auth/health`, `/auth/config`, `/auth/openapi.json`, temporary guest onboarding (`create_guest()`, `logout()`), account preferences (`me()`, `update_account()`), test fund deposits (`deposit()` with client-side `0..=10^15` quanta validation), scoped API key lifecycle (`list_api_keys()`, `create_api_key()`, `revoke_api_key(id, allow_self)`), short-lived web gateway tokens (`gateway_token()`), and one-call `bootstrap_guest()` orchestration returning an active `AuthClient`, `UserView`, `CreatedApiKey`, and ready-to-use `RestClient`.
   - **REST API** (`xynthex::RestClient`): Synchronous HTTP/1.1 (`GET`/`POST`/`PUT`/`DELETE`) over TLS for `/auth/config`, `/api/v1/status`, `/api/v1/run`, paginated run history (`runs()` -> `GET /api/v1/runs`), instrument definitions (`InstrumentsAnswer::run_id`), L2 order books, trades, candles, reference data, marks, funding, equity, account summary (`account()`, including `ClosedTotals` via `collateral.closed`, `previous_run`, and `SettledRow::at_run_start`), paginated/filtered open positions (`positions()`, `position()` with optional Greeks), full REST order entry (place by `instrument` or `symbol`, replace/cancel/query by order ID or client order ID, mass cancel), triggers (list/place/cancel), fills (`fills(from, limit, adl, run_id)` with `FillsAnswer::run_id`), and session management.
   - **WebSocket** (`xynthex::WsClient`): Full RFC 6455 client over WSS with SHA-1/Base64 handshake verification, automatic `Ping`/`Pong` handling, market data and account subscriptions, session management with optional session takeover (`open_session(..., takeover = true)` / `sessionClosed` with `closeReason: "takenOver"`), order management (`postOnly`/`reduceOnly`), mass cancel (`massCancel`/`massCancelReport`/`massCancelRejected`), triggers, and report replay.
   - **Composite Trading Actions** (`xynthex::RestTrading`, `xynthex::WsTrading`): Protocol-agnostic planners (`plan_close_position`, `plan_close_all`, `build_tp_sl_tickets`) and full REST + WebSocket parity for `close_position`, `close_all_positions`, multi-session `cancel_all_orders`, `place_tp_sl` with shared OCO group IDs and automatic leg-1 rollback on leg-2 rejection, safe `replace_triggers` (place new reduce-only legs first; keep old triggers intact on rejection), and strictly opt-in `place_triggers_again`.
   - **FIX 4.4** (`xynthex::FixClient`): Full SOH-delimited FIX 4.4 session and application client with `BeginString`/`BodyLength`/`CheckSum` validation, `ACC<account_id>` sender identity, sequence tracking, orders (`ExecInst` `"6"`/`"E"`/`"6 E"`, `OcoGroup` `20021`), cancels, replaces, mass cancel (`OrderMassCancelRequest` `q` / `OrderMassCancelReport` `r`), security lists, and account/liquidation reports.
-  - **SBE Order Entry / FIXP** (`xynthex::SbeOeClient`): Binary low-latency order entry using SOFH (`0xEB50`) framing, FIXP session schema `2748` v0 (`Negotiate`/`Establish`/`Sequence`/`Retransmit`/`Terminate`), and Xynthex SBE schema `22617` v4 templates `100..130` (`NewOrder` `execInst`, `MassCancel` `107`, `MassCancelReport` `130`).
-  - **SBE Market Data** (`xynthex::SbeMdClient`): Binary market data feed client using 4-byte little-endian length framing and Xynthex SBE schema `22617` v4 templates `1..24`.
+  - **SBE Order Entry / FIXP** (`xynthex::SbeOeClient`): Binary low-latency order entry using SOFH (`0xEB50`) framing, FIXP session schema `2748` v0 (`Negotiate`/`Establish`/`Sequence`/`Retransmit`/`Terminate`), and Xynthex SBE schema `22617` v5 templates `100..130` (`NewOrder` `execInst` leg bits, `PlaceTrigger` and report `positionSide`, `MassCancel` `107`, `MassCancelReport` `130`), with backward-compatible v4 decoding.
+  - **SBE Market Data** (`xynthex::SbeMdClient`): Binary market data feed client using 4-byte little-endian length framing and Xynthex SBE schema `22617` v5 templates `1..24`.
 - **Modern ISO C++23 with Explicit Error Handling**:
   - Built strictly with `CMAKE_CXX_STANDARD 23` and `CMAKE_CXX_EXTENSIONS OFF`.
   - All fallible wire operations return `xynthex::Result<T>` (`std::expected<T, Error>`) carrying a categorized `ErrorCode`, human-readable message, optional numeric `detail_code`, and optional REST error `param` / `detail`, with zero exceptions on protocol wire paths.
@@ -50,8 +51,8 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
   - All clients consume the abstract `xynthex::ByteStream` interface, enabling deterministic in-memory unit testing without network I/O.
 - **Exact Wire Numerics (Zero `double` Arithmetic)**:
   - Fixed-width `Uint128` (`Ticks128`), `Int128` (`Quanta128`), and `Dec128` (128-bit signed mantissa + `uint8_t` scale) preserve bit-exact prices, quantities, cash balances, fees, and Greeks with zero floating-point conversion or rounding drift.
-- **Unified S1 Reason Codes (`0..34`) & Cancel Reasons (`0..12`)**:
-  - `xynthex::ReasonCode` maps all 35 Xynthex S1 rejection and status codes (`UnknownInstrument` = 0 through `ReduceOnlyWouldIncrease` = 33 and `ReasonCode::UnknownPosition` = 34) consistently across REST, WebSocket, FIX 4.4, SBE-OE, and SBE-MD, with `reason_code_name()`, `to_string()`, and `reason_code_from_u16()` helpers, alongside `CancelReason` (`0..12`, including `ReduceOnly = 10`, `Expired = 11`, and `PriceBand = 12`).
+- **Unified S1 Reason Codes (`0..35`) & Cancel Reasons (`0..12`)**:
+  - `xynthex::ReasonCode` maps all 36 Xynthex S1 rejection and status codes (`UnknownInstrument` = 0 through `UnknownPosition` = 34 and `ReasonCode::PositionSide` = 35) consistently across REST, WebSocket, FIX 4.4, SBE-OE, and SBE-MD, with `reason_code_name()`, `to_string()`, and `reason_code_from_u16()` helpers, alongside `CancelReason` (`0..12`, including `ReduceOnly = 10`, `Expired = 11`, and `PriceBand = 12`) and `TriggerReject` (`0..8`, including `PositionSide = 8`).
 
 ## Architecture
 
@@ -159,6 +160,28 @@ Google OIDC sign-in (`/auth/google/login` and `/auth/google/callback`) is browse
 - **OCO semantics**: The `oco` field is a shared OCO group identifier across sibling legs (`0` or omitted for a lone trigger; equal to the first leg's `clOrdId` for a 2-leg TP/SL pair). Only a firing leg causes the venue to cancel the rest of the OCO group; manually cancelling one leg of an OCO pair does **not** cancel the other leg.
 - **Opt-in re-placement**: `place_triggers_again` is strictly opt-in and never runs automatically.
 
+## Hedge Mode
+
+In hedge mode, a trading account can hold separate `long` and `short` legs on the same derivative instrument simultaneously (spot has no legs). Switch modes while flat with no live derivative orders or triggers, then pass `position_side` on derivative orders and triggers across REST, WebSocket, FIX 4.4 (tag `77=O`/`C`), and SBE schema `22617` v5 (`execInst` bits `4`/`8` and `positionSide`):
+
+```cpp
+auto mode = rest.set_position_mode(xynthex::PositionMode::Hedge);
+if (!mode) {
+  if (auto why = xynthex::position_mode_reject_reason(mode.error())) {
+    // OpenPosition, LiveOrder, OpenTrigger, or UnknownAccount (HTTP 409)
+  }
+}
+
+xynthex::NewOrderBody open_short{};
+open_short.cl_ord_id = 501;
+open_short.symbol = "XYZ-PERP";
+open_short.side = xynthex::Side::Sell;
+open_short.qty = 1;
+open_short.ord_type = xynthex::OrdType::Market;
+open_short.position_side = xynthex::PositionSide::Short;
+auto res = rest.place_order(open_short);
+```
+
 ## Installation
 
 ### Requirements
@@ -179,14 +202,14 @@ sudo apt-get install -y build-essential cmake ninja-build libssl-dev nlohmann-js
 brew install cmake ninja openssl@3 nlohmann-json
 ```
 
-### Option 1: CMake `FetchContent` (Recommended, pinned to `v0.8.9`)
+### Option 1: CMake `FetchContent` (Recommended, pinned to `v0.9.0`)
 
 ```cmake
 include(FetchContent)
 FetchContent_Declare(
   xynthex_cpp
   GIT_REPOSITORY https://github.com/quantstratum/xynthex-cpp.git
-  GIT_TAG v0.8.9
+  GIT_TAG v0.9.0
   GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(xynthex_cpp)
@@ -198,7 +221,7 @@ target_link_libraries(my_strategy PRIVATE xynthex::xynthex)
 
 ```sh
 git submodule add https://github.com/quantstratum/xynthex-cpp.git third_party/xynthex-cpp
-git -C third_party/xynthex-cpp checkout v0.8.9
+git -C third_party/xynthex-cpp checkout v0.9.0
 ```
 
 Then in your `CMakeLists.txt`:

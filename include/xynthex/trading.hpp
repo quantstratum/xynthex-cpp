@@ -27,12 +27,30 @@ enum class CloseSkipReason : uint8_t {
 
 [[nodiscard]] std::string_view close_skip_reason_name(CloseSkipReason reason) noexcept;
 
+/// Unique position key supporting both one-way (`position_side == std::nullopt`) and hedge mode.
+struct PositionKey {
+  uint32_t instrument{0};
+  std::optional<PositionSide> position_side{};
+
+  constexpr bool operator==(const PositionKey&) const = default;
+};
+
+/// Build the canonical PositionKey for a PositionView.
+[[nodiscard]] constexpr PositionKey position_key(const PositionView& pos) noexcept {
+  return PositionKey{pos.instrument, pos.position_side};
+}
+
+/// Format the canonical Xynthex positionId (`"<id>"`, `"<id>:long"`, or `"<id>:short"`).
+[[nodiscard]] std::string position_id_for(uint32_t instrument,
+                                          std::optional<PositionSide> position_side = std::nullopt);
+
 /// Planned reduce-only market order ticket to close a position (or chunk of one).
 struct CloseOrderTicket {
   uint32_t instrument{0};
   Side side{Side::Sell};
   uint64_t qty{0};
   bool reduce_only{true};
+  std::optional<PositionSide> position_side{};
 };
 
 /// Record of a position skipped during close planning.
@@ -42,6 +60,7 @@ struct SkippedPosition {
   int64_t lots{0};
   CloseSkipReason reason{CloseSkipReason::FlatPosition};
   std::string detail;
+  std::optional<PositionSide> position_side{};
 };
 
 /// Result of planning a single position close.
@@ -71,6 +90,7 @@ struct TriggerTicket {
   /// and WebSocket sends `""` (`TimeInForce::None`).
   TimeInForce tif{TimeInForce::None};
   bool reduce_only{true};
+  std::optional<PositionSide> position_side{};
 };
 
 /// Input for `build_tp_sl_tickets` and `place_tp_sl`.
@@ -88,6 +108,8 @@ struct TpSlRequest {
   std::optional<uint64_t> qty{};
   /// Optional instrument max order quantity validation.
   std::optional<uint64_t> max_qty{};
+  /// Optional hedged leg (`Long` for long leg, `Short` for short leg; omit in one-way mode).
+  std::optional<PositionSide> position_side{};
 };
 
 /// Pure deterministic planner for closing a single position at market.
@@ -124,6 +146,7 @@ struct SentOrder {
   Side side{Side::Sell};
   uint64_t qty{0};
   std::string status;
+  std::optional<PositionSide> position_side{};
 };
 
 /// Record of a rejected or failed order submission.
@@ -133,6 +156,7 @@ struct OrderFailure {
   Side side{Side::Sell};
   uint64_t qty{0};
   std::string reason;
+  std::optional<PositionSide> position_side{};
 };
 
 /// Structured result of `close_position`.
@@ -175,6 +199,7 @@ struct PlacedTrigger {
   Uint128 level{};
   /// Shared OCO group identifier across sibling legs (0 if none).
   uint64_t oco{0};
+  std::optional<PositionSide> position_side{};
 };
 
 /// Record of a rejected or failed trigger leg.
@@ -253,8 +278,10 @@ class RestTrading {
   [[nodiscard]] uint64_t peek_cl_ord_id() const noexcept;
 
   /// Close a single position at market by fetching current positions and instruments.
-  [[nodiscard]] Result<ClosePositionResult> close_position(uint32_t instrument_id,
-                                                           bool split_oversize = false);
+  /// In hedge mode when both legs are open for `instrument_id`, pass `position_side`.
+  [[nodiscard]] Result<ClosePositionResult> close_position(
+      uint32_t instrument_id, bool split_oversize = false,
+      std::optional<PositionSide> position_side = std::nullopt);
 
   /// Close a single position at market using caller-provided position and instrument metadata.
   [[nodiscard]] Result<ClosePositionResult> close_position(

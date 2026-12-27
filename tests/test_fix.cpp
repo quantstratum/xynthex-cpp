@@ -445,5 +445,130 @@ int main() {
     CHECK(raw_mock->tx_bytes().empty());
   }
 
+  // 8. Issue #28: Hedge mode FIX PositionEffect (tag 77) encode & decode
+  {
+    auto mock = std::make_unique<MockStream>();
+    auto* raw_mock = mock.get();
+
+    // Queue ExecutionReports with 77=O and 77=C
+    const std::array<FixField, 9> er1_fields = {
+        FixField{37U, "91001"}, FixField{11U, "6001"}, FixField{17U, "EX-H1"},
+        FixField{150U, "0"},    FixField{39U, "0"},    FixField{55U, "XYZ-PERP"},
+        FixField{54U, "1"},     FixField{77U, "O"},    FixField{151U, "5"},
+    };
+    const std::array<FixField, 9> er2_fields = {
+        FixField{37U, "91002"}, FixField{11U, "6002"}, FixField{17U, "EX-H2"},
+        FixField{150U, "F"},    FixField{39U, "2"},    FixField{55U, "XYZ-PERP"},
+        FixField{54U, "1"},     FixField{77U, "C"},    FixField{151U, "0"},
+    };
+    const std::array<FixField, 8> er3_fields = {
+        FixField{37U, "91003"}, FixField{11U, "6003"}, FixField{17U, "EX-H3"},
+        FixField{150U, "0"},    FixField{39U, "0"},    FixField{55U, "XYZ/USDC"},
+        FixField{54U, "2"},     FixField{151U, "3"},
+    };
+    raw_mock->push_rx_str(encode_fix_message("8", 1ULL, "XYNTHEX", "ACC77",
+                                             "20261227-00:00:00.000", er1_fields));
+    raw_mock->push_rx_str(encode_fix_message("8", 2ULL, "XYNTHEX", "ACC77",
+                                             "20261227-00:00:00.100", er2_fields));
+    raw_mock->push_rx_str(encode_fix_message("8", 3ULL, "XYNTHEX", "ACC77",
+                                             "20261227-00:00:00.200", er3_fields));
+
+    auto fix = FixClient::from_stream(std::move(mock), 77U);
+
+    // Buy + Long -> 77=O
+    CHECK(fix.new_order_single({
+                 .cl_ord_id = 6001ULL,
+                 .symbol = "XYZ-PERP",
+                 .side = Side::Buy,
+                 .order_qty = 5ULL,
+                 .ord_type = '2',
+                 .price = "100.00",
+                 .time_in_force = '1',
+                 .position_side = PositionSide::Long,
+             })
+              .has_value());
+    // Buy + Short -> 77=C
+    CHECK(fix.new_order_single({
+                 .cl_ord_id = 6002ULL,
+                 .symbol = "XYZ-PERP",
+                 .side = Side::Buy,
+                 .order_qty = 5ULL,
+                 .ord_type = '1',
+                 .position_side = PositionSide::Short,
+             })
+              .has_value());
+    // Sell + Long -> 77=C (trigger stop)
+    CHECK(fix.new_order_single({
+                 .cl_ord_id = 6003ULL,
+                 .symbol = "XYZ-PERP",
+                 .side = Side::Sell,
+                 .order_qty = 5ULL,
+                 .ord_type = '3',
+                 .stop_px = "95.00",
+                 .exec_inst = "E",
+                 .trigger_source = 2U,
+                 .position_side = PositionSide::Long,
+             })
+              .has_value());
+    // Sell + Short -> 77=O
+    CHECK(fix.new_order_single({
+                 .cl_ord_id = 6004ULL,
+                 .symbol = "XYZ-PERP",
+                 .side = Side::Sell,
+                 .order_qty = 5ULL,
+                 .ord_type = '2',
+                 .price = "105.00",
+                 .time_in_force = '1',
+                 .position_side = PositionSide::Short,
+             })
+              .has_value());
+    // Absent position_side -> tag 77 omitted
+    CHECK(fix.new_order_single({
+                 .cl_ord_id = 6005ULL,
+                 .symbol = "XYZ/USDC",
+                 .side = Side::Buy,
+                 .order_qty = 1ULL,
+                 .ord_type = '2',
+                 .price = "100.00",
+                 .time_in_force = '1',
+             })
+              .has_value());
+
+    // Decode inbound ExecutionReports
+    auto rx1 = fix.read_message();
+    CHECK(rx1.has_value());
+    auto er1 = parse_execution_report(*rx1);
+    CHECK(er1.has_value() && er1->position_effect == 'O' &&
+          er1->position_side == PositionSide::Long);
+
+    auto rx2 = fix.read_message();
+    CHECK(rx2.has_value());
+    auto er2 = parse_execution_report(*rx2);
+    CHECK(er2.has_value() && er2->position_effect == 'C' &&
+          er2->position_side == PositionSide::Short);
+
+    auto rx3 = fix.read_message();
+    CHECK(rx3.has_value());
+    auto er3 = parse_execution_report(*rx3);
+    CHECK(er3.has_value() && !er3->position_effect.has_value() && !er3->position_side.has_value());
+
+    // Verify outbound frames
+    auto tx_v = std::make_unique<MockStream>();
+    tx_v->push_rx(raw_mock->tx_bytes());
+    auto reader = FixClient::from_stream(std::move(tx_v), 77U);
+
+    auto o1 = reader.read_message();
+    CHECK(o1.has_value() && o1->get(54U) == "1" && o1->get(77U) == "O");
+    auto o2 = reader.read_message();
+    CHECK(o2.has_value() && o2->get(54U) == "1" && o2->get(77U) == "C");
+    auto o3 = reader.read_message();
+    CHECK(o3.has_value() && o3->get(54U) == "2" && o3->get(77U) == "C" &&
+          o3->get(20019U) == "2");
+    auto o4 = reader.read_message();
+    CHECK(o4.has_value() && o4->get(54U) == "2" && o4->get(77U) == "O");
+    auto o5 = reader.read_message();
+    CHECK(o5.has_value() && !o5->get(77U).has_value());
+  }
+
   return 0;
 }

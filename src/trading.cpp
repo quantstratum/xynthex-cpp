@@ -122,6 +122,7 @@ template <typename Fn>
   if (oco != 0ULL) {
     body.oco = oco;
   }
+  body.position_side = ticket.position_side;
   return body;
 }
 
@@ -147,6 +148,7 @@ template <typename Fn>
   }
   req.reduce_only = ticket.reduce_only;
   req.oco = oco;
+  req.position_side = ticket.position_side;
   return req;
 }
 
@@ -225,6 +227,15 @@ std::string_view close_skip_reason_name(CloseSkipReason reason) noexcept {
   return "Unknown";
 }
 
+std::string position_id_for(uint32_t instrument, std::optional<PositionSide> position_side) {
+  std::string out = std::to_string(instrument);
+  if (position_side.has_value()) {
+    out.push_back(':');
+    out.append(to_string(*position_side));
+  }
+  return out;
+}
+
 ClosePositionPlan plan_close_position(const PositionView& position,
                                       const InstrumentDefinition* instrument_meta,
                                       bool split_oversize) {
@@ -238,6 +249,7 @@ ClosePositionPlan plan_close_position(const PositionView& position,
         .lots = 0,
         .reason = CloseSkipReason::FlatPosition,
         .detail = "position is flat",
+        .position_side = position.position_side,
     };
     return plan;
   }
@@ -249,6 +261,7 @@ ClosePositionPlan plan_close_position(const PositionView& position,
         .lots = position.lots,
         .reason = CloseSkipReason::UnknownInstrument,
         .detail = "instrument definition not found",
+        .position_side = position.position_side,
     };
     return plan;
   }
@@ -260,6 +273,7 @@ ClosePositionPlan plan_close_position(const PositionView& position,
         .lots = position.lots,
         .reason = CloseSkipReason::SpotInstrument,
         .detail = "spot instruments are not closed as derivative positions",
+        .position_side = position.position_side,
     };
     return plan;
   }
@@ -277,6 +291,7 @@ ClosePositionPlan plan_close_position(const PositionView& position,
           .lots = position.lots,
           .reason = CloseSkipReason::ExceedsMaxQty,
           .detail = "position exceeds max order size; close from ticket or enable split_oversize",
+          .position_side = position.position_side,
       };
       return plan;
     }
@@ -289,6 +304,7 @@ ClosePositionPlan plan_close_position(const PositionView& position,
           .side = closing_side,
           .qty = chunk,
           .reduce_only = true,
+          .position_side = position.position_side,
       });
       remaining -= chunk;
     }
@@ -300,6 +316,7 @@ ClosePositionPlan plan_close_position(const PositionView& position,
       .side = closing_side,
       .qty = size,
       .reduce_only = true,
+      .position_side = position.position_side,
   });
   return plan;
 }
@@ -361,6 +378,16 @@ Result<std::vector<TriggerTicket>> build_tp_sl_tickets(const TpSlRequest& req) {
   }
 
   const bool is_long = req.position_lots > 0;
+  if (req.position_side.has_value()) {
+    if (*req.position_side == PositionSide::Long && !is_long) {
+      return std::unexpected(
+          Error::make(ErrorCode::InvalidArgument, "position_side Long requires positive position_lots"));
+    }
+    if (*req.position_side == PositionSide::Short && is_long) {
+      return std::unexpected(
+          Error::make(ErrorCode::InvalidArgument, "position_side Short requires negative position_lots"));
+    }
+  }
   const Side closing_side = is_long ? Side::Sell : Side::Buy;
   const TriggerOp tp_op = is_long ? TriggerOp::AtOrAbove : TriggerOp::AtOrBelow;
   const TriggerOp sl_op = is_long ? TriggerOp::AtOrBelow : TriggerOp::AtOrAbove;
@@ -380,6 +407,7 @@ Result<std::vector<TriggerTicket>> build_tp_sl_tickets(const TpSlRequest& req) {
         .price = zero,
         .tif = TimeInForce::None,
         .reduce_only = true,
+        .position_side = req.position_side,
     });
   }
 
@@ -395,6 +423,7 @@ Result<std::vector<TriggerTicket>> build_tp_sl_tickets(const TpSlRequest& req) {
         .price = zero,
         .tif = TimeInForce::None,
         .reduce_only = true,
+        .position_side = req.position_side,
     });
   }
 
@@ -419,8 +448,8 @@ uint64_t RestTrading::next_cl_ord_id() noexcept { return next_cl_ord_id_++; }
 
 uint64_t RestTrading::peek_cl_ord_id() const noexcept { return next_cl_ord_id_; }
 
-Result<ClosePositionResult> RestTrading::close_position(uint32_t instrument_id,
-                                                        bool split_oversize) {
+Result<ClosePositionResult> RestTrading::close_position(
+    uint32_t instrument_id, bool split_oversize, std::optional<PositionSide> position_side) {
   PositionsQuery query;
   query.instrument = instrument_id;
   auto pos_ans = retry_read_call(read_retry_, [&]() { return client_->positions(query); });
@@ -432,14 +461,30 @@ Result<ClosePositionResult> RestTrading::close_position(uint32_t instrument_id,
     return std::unexpected(inst_ans.error());
   }
 
-  PositionView target_pos;
-  target_pos.instrument = instrument_id;
-  target_pos.lots = 0;
+  std::vector<const PositionView*> matches;
   for (const auto& pos : pos_ans->positions) {
-    if (pos.instrument == instrument_id) {
-      target_pos = pos;
-      break;
+    if (pos.instrument != instrument_id) {
+      continue;
     }
+    if (position_side.has_value() && pos.position_side != position_side) {
+      continue;
+    }
+    matches.push_back(&pos);
+  }
+  if (matches.size() > 1U) {
+    return std::unexpected(Error::make(
+        ErrorCode::InvalidArgument,
+        "multiple hedged legs open for instrument; specify position_side"));
+  }
+
+  PositionView target_pos;
+  if (matches.size() == 1U) {
+    target_pos = *matches[0];
+  } else {
+    target_pos.position_id = position_id_for(instrument_id, position_side);
+    target_pos.instrument = instrument_id;
+    target_pos.lots = 0;
+    target_pos.position_side = position_side;
   }
 
   const InstrumentDefinition* meta = nullptr;
@@ -472,6 +517,7 @@ Result<ClosePositionResult> RestTrading::close_position(
     body.price = std::nullopt;
     body.tif = std::nullopt;
     body.reduce_only = ticket.reduce_only;
+    body.position_side = ticket.position_side;
 
     auto ans = client_->place_order(body);
     if (!ans) {
@@ -481,6 +527,7 @@ Result<ClosePositionResult> RestTrading::close_position(
           .side = ticket.side,
           .qty = ticket.qty,
           .reason = ans.error().message,
+          .position_side = ticket.position_side,
       });
       continue;
     }
@@ -491,6 +538,7 @@ Result<ClosePositionResult> RestTrading::close_position(
           .side = ticket.side,
           .qty = ticket.qty,
           .reason = format_rest_rejection(*ans),
+          .position_side = ticket.position_side,
       });
       continue;
     }
@@ -501,6 +549,7 @@ Result<ClosePositionResult> RestTrading::close_position(
         .side = ticket.side,
         .qty = ticket.qty,
         .status = ans->status.value_or(ans->outcome),
+        .position_side = ticket.position_side,
     });
   }
 
@@ -537,6 +586,7 @@ Result<CloseAllResult> RestTrading::close_all_positions(std::optional<uint32_t> 
     body.price = std::nullopt;
     body.tif = std::nullopt;
     body.reduce_only = ticket.reduce_only;
+    body.position_side = ticket.position_side;
 
     auto ans = client_->place_order(body);
     if (!ans) {
@@ -546,6 +596,7 @@ Result<CloseAllResult> RestTrading::close_all_positions(std::optional<uint32_t> 
           .side = ticket.side,
           .qty = ticket.qty,
           .reason = ans.error().message,
+          .position_side = ticket.position_side,
       });
       continue;
     }
@@ -556,6 +607,7 @@ Result<CloseAllResult> RestTrading::close_all_positions(std::optional<uint32_t> 
           .side = ticket.side,
           .qty = ticket.qty,
           .reason = format_rest_rejection(*ans),
+          .position_side = ticket.position_side,
       });
       continue;
     }
@@ -566,6 +618,7 @@ Result<CloseAllResult> RestTrading::close_all_positions(std::optional<uint32_t> 
         .side = ticket.side,
         .qty = ticket.qty,
         .status = ans->status.value_or(ans->outcome),
+        .position_side = ticket.position_side,
     });
   }
 
@@ -663,6 +716,7 @@ TpSlResult RestTrading::place_trigger_group(std::span<const TriggerTicket> ticke
         .op = t.op,
         .level = t.level,
         .oco = 0ULL,
+        .position_side = t.position_side,
     });
     return res;
   }
@@ -696,6 +750,7 @@ TpSlResult RestTrading::place_trigger_group(std::span<const TriggerTicket> ticke
       .op = t1.op,
       .level = t1.level,
       .oco = oco_group,
+      .position_side = t1.position_side,
   };
 
   const auto& t2 = tickets[1];
@@ -737,6 +792,7 @@ TpSlResult RestTrading::place_trigger_group(std::span<const TriggerTicket> ticke
       .op = t2.op,
       .level = t2.level,
       .oco = oco_group,
+      .position_side = t2.position_side,
   });
   return res;
 }
@@ -867,6 +923,7 @@ Result<ClosePositionResult> WsTrading::close_position(
     req.tif = TimeInForce::Ioc;
     req.post_only = false;
     req.reduce_only = ticket.reduce_only;
+    req.position_side = ticket.position_side;
 
     auto send_res = client_->new_order(req);
     if (!send_res) {
@@ -889,6 +946,7 @@ Result<ClosePositionResult> WsTrading::close_position(
             .side = ticket.side,
             .qty = ticket.qty,
             .status = "accepted",
+            .position_side = ticket.position_side,
         });
         matched = true;
         break;
@@ -901,6 +959,7 @@ Result<ClosePositionResult> WsTrading::close_position(
             .side = ticket.side,
             .qty = ticket.qty,
             .reason = format_ws_rejection(p, "orderRejected"),
+            .position_side = ticket.position_side,
         });
         matched = true;
         break;
@@ -913,6 +972,7 @@ Result<ClosePositionResult> WsTrading::close_position(
             .side = ticket.side,
             .qty = ticket.qty,
             .reason = format_ws_rejection(p, "edgeReject"),
+            .position_side = ticket.position_side,
         });
         matched = true;
         break;
@@ -924,6 +984,7 @@ Result<ClosePositionResult> WsTrading::close_position(
             .side = ticket.side,
             .qty = ticket.qty,
             .reason = format_ws_rejection(p, "error"),
+            .position_side = ticket.position_side,
         });
         matched = true;
         break;
@@ -962,6 +1023,7 @@ Result<CloseAllResult> WsTrading::close_all_positions(
     req.tif = TimeInForce::Ioc;
     req.post_only = false;
     req.reduce_only = ticket.reduce_only;
+    req.position_side = ticket.position_side;
 
     auto send_res = client_->new_order(req);
     if (!send_res) {
@@ -984,6 +1046,7 @@ Result<CloseAllResult> WsTrading::close_all_positions(
             .side = ticket.side,
             .qty = ticket.qty,
             .status = "accepted",
+            .position_side = ticket.position_side,
         });
         matched = true;
         break;
@@ -996,6 +1059,7 @@ Result<CloseAllResult> WsTrading::close_all_positions(
             .side = ticket.side,
             .qty = ticket.qty,
             .reason = format_ws_rejection(p, "orderRejected"),
+            .position_side = ticket.position_side,
         });
         matched = true;
         break;
@@ -1008,6 +1072,7 @@ Result<CloseAllResult> WsTrading::close_all_positions(
             .side = ticket.side,
             .qty = ticket.qty,
             .reason = format_ws_rejection(p, "edgeReject"),
+            .position_side = ticket.position_side,
         });
         matched = true;
         break;
@@ -1019,6 +1084,7 @@ Result<CloseAllResult> WsTrading::close_all_positions(
             .side = ticket.side,
             .qty = ticket.qty,
             .reason = format_ws_rejection(p, "error"),
+            .position_side = ticket.position_side,
         });
         matched = true;
         break;
@@ -1302,6 +1368,7 @@ TpSlResult WsTrading::place_trigger_group(std::span<const TriggerTicket> tickets
         .op = t.op,
         .level = t.level,
         .oco = 0ULL,
+        .position_side = t.position_side,
     });
     return res;
   }
@@ -1329,6 +1396,7 @@ TpSlResult WsTrading::place_trigger_group(std::span<const TriggerTicket> tickets
       .op = t1.op,
       .level = t1.level,
       .oco = oco_group,
+      .position_side = t1.position_side,
   };
 
   const auto& t2 = tickets[1];
@@ -1356,6 +1424,7 @@ TpSlResult WsTrading::place_trigger_group(std::span<const TriggerTicket> tickets
       .op = t2.op,
       .level = t2.level,
       .oco = oco_group,
+      .position_side = t2.position_side,
   });
   return res;
 }

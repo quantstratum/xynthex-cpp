@@ -333,7 +333,7 @@ int main() {
     CHECK(last_req.find("DELETE /api/v1/session HTTP/1.1\r\n") == 0U);
 
     // 7. v1.2.1 endpoints: account, positions, position, fills(..., adl), Error param/detail, User-Agent
-    CHECK(last_req.find("User-Agent: xynthex-cpp/0.8.9\r\n") != std::string::npos);
+    CHECK(last_req.find("User-Agent: xynthex-cpp/0.9.0\r\n") != std::string::npos);
 
     // GET /api/v1/fills with adl=true
     next_status = "200 OK";
@@ -707,6 +707,145 @@ int main() {
     SSL_CTX_free(srv_ctx);
     X509_free(cert);
     EVP_PKEY_free(pkey);
+  }
+
+  // 11. Issue #28: Hedge mode REST endpoints, 409 reasons, and positionSide propagation
+  {
+    std::string next_resp;
+    std::string last_req;
+    auto client = RestClient::with_stream_factory(
+        "xynthex.test", 443, "tok_hedge",
+        [&]() -> Result<std::unique_ptr<ByteStream>> {
+          class CaptureStream final : public ByteStream {
+           public:
+            CaptureStream(std::string& dst, const std::string& resp) : dst_(dst) {
+              inner_.push_rx_str(resp);
+            }
+            Result<void> read_exact(std::span<uint8_t> b) override { return inner_.read_exact(b); }
+            Result<size_t> read_some(std::span<uint8_t> b) override { return inner_.read_some(b); }
+            Result<void> write_all(std::span<const uint8_t> b) override {
+              dst_.assign(reinterpret_cast<const char*>(b.data()), b.size());
+              return inner_.write_all(b);
+            }
+            void close() noexcept override { inner_.close(); }
+           private:
+            std::string& dst_;
+            MockStream inner_;
+          };
+          return std::make_unique<CaptureStream>(last_req, next_resp);
+        });
+
+    // 11a. GET /api/v1/account/position-mode
+    next_resp =
+        "HTTP/1.1 200 OK\r\nContent-Length: 17\r\n\r\n"
+        R"({"mode":"oneWay"})";
+    auto pm = client.position_mode();
+    CHECK(pm.has_value() && pm->mode == PositionMode::OneWay);
+    CHECK(last_req.starts_with("GET /api/v1/account/position-mode HTTP/1.1\r\n"));
+
+    // 11b. PUT /api/v1/account/position-mode -> hedge
+    next_resp =
+        "HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n"
+        R"({"mode":"hedge"})";
+    auto set_pm = client.set_position_mode(PositionMode::Hedge);
+    CHECK(set_pm.has_value() && set_pm->mode == PositionMode::Hedge);
+    CHECK(last_req.starts_with("PUT /api/v1/account/position-mode HTTP/1.1\r\n"));
+    CHECK(last_req.find(R"("mode":"hedge")") != std::string::npos);
+
+    // 11c. PUT /api/v1/account/position-mode -> 409 reject reasons
+    const std::array<std::pair<const char*, PositionModeRejectReason>, 4> reject_cases = {{
+        {R"({"reason":"OpenPosition"})", PositionModeRejectReason::OpenPosition},
+        {R"({"reason":"LiveOrder"})", PositionModeRejectReason::LiveOrder},
+        {R"({"reason":"OpenTrigger"})", PositionModeRejectReason::OpenTrigger},
+        {R"({"reason":"UnknownAccount"})", PositionModeRejectReason::UnknownAccount},
+    }};
+    for (const auto& [body, expected_reason] : reject_cases) {
+      const std::string body_str(body);
+      next_resp = "HTTP/1.1 409 Conflict\r\nContent-Length: " + std::to_string(body_str.size()) +
+                  "\r\n\r\n" + body_str;
+      auto rej = client.set_position_mode(PositionMode::OneWay);
+      CHECK(!rej.has_value());
+      CHECK(rej.error().code == ErrorCode::HttpError && rej.error().detail_code == 409U);
+      CHECK(position_mode_reject_reason(rej.error()) == expected_reason);
+    }
+
+    // 11d. GET /api/v1/account includes positionMode and SettledRow.positionSide
+    const std::string acct_body =
+        R"({"seq":"99","t":"1000","positionMode":"hedge","positionCount":"2",)"
+        R"("settled":[{"seq":"98","t":"900","instrument":3,"positionSide":"short",)"
+        R"("lots":"-2","price":"100.50","cash":"500000"}]})";
+    next_resp = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(acct_body.size()) +
+                "\r\n\r\n" + acct_body;
+    auto acct = client.account();
+    CHECK(acct.has_value());
+    CHECK(acct->position_mode == PositionMode::Hedge);
+    CHECK(acct->settled.size() == 1U && acct->settled[0].position_side == PositionSide::Short);
+
+    // 11e. POST /api/v1/orders with positionSide & OrderAnswer.position_side from reports
+    const std::string ord_body =
+        R"({"outcome":"accepted","orderId":"555","clOrdId":"101","status":"open","cumQty":"0",)"
+        R"("leaves":"2","reports":[{"type":"orderAccepted","positionSide":"long"}]})";
+    next_resp = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(ord_body.size()) +
+                "\r\n\r\n" + ord_body;
+    NewOrderBody nb{};
+    nb.cl_ord_id = 101ULL;
+    nb.instrument = 2U;
+    nb.side = Side::Buy;
+    nb.qty = 2ULL;
+    nb.ord_type = OrdType::Limit;
+    nb.price = Uint128::from_u64(10000ULL);
+    nb.tif = TimeInForce::Gtc;
+    nb.position_side = PositionSide::Long;
+    auto placed = client.place_order(nb);
+    CHECK(placed.has_value() && placed->position_side == PositionSide::Long);
+    CHECK(last_req.find(R"("positionSide":"long")") != std::string::npos);
+
+    // 11f. POST /api/v1/triggers with positionSide
+    const std::string trig_body =
+        R"({"outcome":"accepted","triggerId":"88","clOrdId":"102",)"
+        R"("reports":[{"type":"triggerAccepted","positionSide":"short"}]})";
+    next_resp = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(trig_body.size()) +
+                "\r\n\r\n" + trig_body;
+    PlaceTriggerBody tb{};
+    tb.cl_ord_id = 102ULL;
+    tb.instrument = 2U;
+    tb.side = Side::Buy;
+    tb.qty = 2ULL;
+    tb.source = TriggerSource::Mark;
+    tb.op = TriggerOp::AtOrAbove;
+    tb.level = Uint128::from_u64(10500ULL);
+    tb.ord_type = OrdType::Market;
+    tb.reduce_only = true;
+    tb.position_side = PositionSide::Short;
+    auto pt = client.place_trigger(tb);
+    CHECK(pt.has_value() && pt->position_side == PositionSide::Short);
+    CHECK(last_req.find(R"("positionSide":"short")") != std::string::npos);
+
+    // 11g. GET /api/v1/positions & GET /api/v1/orders with positionSide
+    const std::string pos_body =
+        R"({"seq":"100","t":"2000","positions":[)"
+        R"({"positionId":"2:long","instrument":2,"positionSide":"long","lots":"3",)"
+        R"("basis":"300","realised":"0","fees":"0","funding":"0"},)"
+        R"({"positionId":"2:short","instrument":2,"positionSide":"short","lots":"-2",)"
+        R"("basis":"-200","realised":"0","fees":"0","funding":"0"}]})";
+    next_resp = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(pos_body.size()) +
+                "\r\n\r\n" + pos_body;
+    auto pos = client.positions();
+    CHECK(pos.has_value() && pos->positions.size() == 2U);
+    CHECK(pos->positions[0].position_id == "2:long" &&
+          pos->positions[0].position_side == PositionSide::Long);
+    CHECK(pos->positions[1].position_id == "2:short" &&
+          pos->positions[1].position_side == PositionSide::Short);
+
+    const std::string orders_body =
+        R"({"orders":[{"orderId":"555","clOrdId":"101","session":1,"instrument":2,)"
+        R"("side":"buy","positionSide":"long","price":"10000","leaves":"2","cumQty":"0",)"
+        R"("status":"open"}]})";
+    next_resp = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(orders_body.size()) +
+                "\r\n\r\n" + orders_body;
+    auto ords = client.orders();
+    CHECK(ords.has_value() && ords->orders.size() == 1U &&
+          ords->orders[0].position_side == PositionSide::Long);
   }
 
   return 0;

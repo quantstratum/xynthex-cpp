@@ -124,6 +124,56 @@ std::optional<bool> json_opt_bool(const nlohmann::json& obj, std::string_view ke
   return std::nullopt;
 }
 
+Result<std::optional<PositionSide>> json_opt_position_side(const nlohmann::json& obj,
+                                                           std::string_view key) {
+  const auto it = obj.find(std::string(key));
+  if (it == obj.end() || it->is_null()) {
+    return std::nullopt;
+  }
+  if (!it->is_string()) {
+    return std::unexpected(
+        Error::make(ErrorCode::ParseError, "expected positionSide string for " + std::string(key)));
+  }
+  auto ps = parse_position_side(it->get_ref<const std::string&>());
+  if (!ps) {
+    return std::unexpected(ps.error());
+  }
+  return *ps;
+}
+
+Result<std::optional<PositionMode>> json_opt_position_mode(const nlohmann::json& obj,
+                                                           std::string_view key) {
+  const auto it = obj.find(std::string(key));
+  if (it == obj.end() || it->is_null()) {
+    return std::nullopt;
+  }
+  if (!it->is_string()) {
+    return std::unexpected(
+        Error::make(ErrorCode::ParseError, "expected positionMode string for " + std::string(key)));
+  }
+  auto pm = parse_position_mode(it->get_ref<const std::string&>());
+  if (!pm) {
+    return std::unexpected(pm.error());
+  }
+  return *pm;
+}
+
+std::optional<PositionSide> position_side_from_reports(const std::vector<nlohmann::json>& reports) {
+  for (const auto& rep : reports) {
+    if (!rep.is_object()) {
+      continue;
+    }
+    const auto it = rep.find("positionSide");
+    if (it != rep.end() && it->is_string()) {
+      auto ps = parse_position_side(it->get_ref<const std::string&>());
+      if (ps) {
+        return *ps;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
 Result<std::optional<uint64_t>> json_opt_u64(const nlohmann::json& obj, std::string_view key) {
   const auto it = obj.find(std::string(key));
   if (it == obj.end() || it->is_null()) {
@@ -232,7 +282,9 @@ Result<OpenOrder> parse_open_order(const nlohmann::json& j) {
   auto price = Uint128::from_string(json_string_or_empty(j, "price"));
   auto leaves = json_u64_field(j, "leaves");
   auto cum_qty = json_u64_field(j, "cumQty");
-  if (!order_id || !cl_ord_id || !session || !instrument || !side || !price || !leaves || !cum_qty) {
+  auto pos_side = json_opt_position_side(j, "positionSide");
+  if (!order_id || !cl_ord_id || !session || !instrument || !side || !price || !leaves || !cum_qty ||
+      !pos_side) {
     return std::unexpected(Error::make(ErrorCode::ParseError, "malformed fields in OpenOrder"));
   }
   OpenOrder out;
@@ -246,12 +298,17 @@ Result<OpenOrder> parse_open_order(const nlohmann::json& j) {
   out.cum_qty = *cum_qty;
   out.status = json_string_or_empty(j, "status");
   out.raw = j;
+  out.position_side = *pos_side;
   return out;
 }
 
 Result<OrderView> parse_order_view(nlohmann::json&& j) {
   if (!j.is_object()) {
     return std::unexpected(Error::make(ErrorCode::ParseError, "order view must be a json object"));
+  }
+  auto top_pos_side = json_opt_position_side(j, "positionSide");
+  if (!top_pos_side) {
+    return std::unexpected(top_pos_side.error());
   }
   OrderView view;
   const auto it = j.find("order");
@@ -263,6 +320,13 @@ Result<OrderView> parse_order_view(nlohmann::json&& j) {
     view.order = std::move(*ord);
   }
   view.reports = json_array_or_empty(j, "reports");
+  if (top_pos_side->has_value()) {
+    view.position_side = *top_pos_side;
+  } else if (view.order.has_value() && view.order->position_side.has_value()) {
+    view.position_side = view.order->position_side;
+  } else {
+    view.position_side = position_side_from_reports(view.reports);
+  }
   view.raw = std::move(j);
   return view;
 }
@@ -276,7 +340,8 @@ Result<OrderAnswer> parse_order_answer(nlohmann::json&& j) {
   auto trigger_id = json_opt_u64(j, "triggerId");
   auto cum_qty = json_opt_u64(j, "cumQty");
   auto leaves = json_opt_u64(j, "leaves");
-  if (!order_id || !cl_ord_id || !trigger_id || !cum_qty || !leaves) {
+  auto top_pos_side = json_opt_position_side(j, "positionSide");
+  if (!order_id || !cl_ord_id || !trigger_id || !cum_qty || !leaves || !top_pos_side) {
     return std::unexpected(Error::make(ErrorCode::ParseError, "malformed numeric field in OrderAnswer"));
   }
   OrderAnswer ans;
@@ -289,6 +354,8 @@ Result<OrderAnswer> parse_order_answer(nlohmann::json&& j) {
   ans.cum_qty = *cum_qty;
   ans.leaves = *leaves;
   ans.reports = json_array_or_empty(j, "reports");
+  ans.position_side =
+      top_pos_side->has_value() ? *top_pos_side : position_side_from_reports(ans.reports);
   ans.raw = std::move(j);
   return ans;
 }
@@ -481,7 +548,8 @@ Result<SettledRow> parse_settled_row(const nlohmann::json& j) {
   auto instrument = json_u32_field(j, "instrument");
   auto lots = json_i64_field(j, "lots");
   auto cash = json_i128_field(j, "cash");
-  if (!seq || !t || !instrument || !lots || !cash) {
+  auto pos_side = json_opt_position_side(j, "positionSide");
+  if (!seq || !t || !instrument || !lots || !cash || !pos_side) {
     return std::unexpected(Error::make(ErrorCode::ParseError, "malformed fields in SettledRow"));
   }
   SettledRow out;
@@ -493,6 +561,7 @@ Result<SettledRow> parse_settled_row(const nlohmann::json& j) {
   out.cash = *cash;
   out.at_run_start = json_opt_string(j, "atRunStart");
   out.raw = j;
+  out.position_side = *pos_side;
   return out;
 }
 
@@ -606,7 +675,9 @@ Result<PositionView> parse_position_view(const nlohmann::json& j) {
   auto upnl = json_opt_i128(j, "upnl");
   auto im = json_opt_i128(j, "im");
   auto mm = json_opt_i128(j, "mm");
-  if (!instrument || !lots || !basis || !realised || !fees || !funding || !upnl || !im || !mm) {
+  auto pos_side = json_opt_position_side(j, "positionSide");
+  if (!instrument || !lots || !basis || !realised || !fees || !funding || !upnl || !im || !mm ||
+      !pos_side) {
     return std::unexpected(Error::make(ErrorCode::ParseError, "malformed fields in PositionView"));
   }
   PositionView out;
@@ -630,6 +701,7 @@ Result<PositionView> parse_position_view(const nlohmann::json& j) {
     out.greeks = std::move(*g);
   }
   out.raw = j;
+  out.position_side = *pos_side;
   return out;
 }
 
@@ -902,7 +974,7 @@ Result<HttpResponse> RestClient::perform_request(std::string_view method,
     req.push_back(':');
     req.append(std::to_string(port_));
   }
-  req.append("\r\nAccept: application/json\r\nUser-Agent: xynthex-cpp/0.8.9\r\nConnection: close\r\n");
+  req.append("\r\nAccept: application/json\r\nUser-Agent: xynthex-cpp/0.9.0\r\nConnection: close\r\n");
   if (require_auth) {
     req.append("Authorization: Bearer ");
     req.append(bearer_token_);
@@ -1334,6 +1406,9 @@ Result<OrderAnswer> RestClient::place_order(const NewOrderBody& body) const {
   if (body.reduce_only) {
     payload["reduceOnly"] = true;
   }
+  if (body.position_side.has_value()) {
+    payload["positionSide"] = to_string(*body.position_side);
+  }
   auto j = request_json("POST", "/api/v1/orders", true, payload);
   if (!j) {
     return std::unexpected(j.error());
@@ -1443,6 +1518,9 @@ Result<OrderAnswer> RestClient::place_trigger(const PlaceTriggerBody& body) cons
   if (body.oco.has_value()) {
     payload["oco"] = std::to_string(*body.oco);
   }
+  if (body.position_side.has_value()) {
+    payload["positionSide"] = to_string(*body.position_side);
+  }
   auto j = request_json("POST", "/api/v1/triggers", true, payload);
   if (!j) {
     return std::unexpected(j.error());
@@ -1521,6 +1599,55 @@ Result<SessionAnswer> RestClient::close_session() const {
   return parse_session_answer(std::move(*j));
 }
 
+std::optional<PositionModeRejectReason> position_mode_reject_reason(const Error& err) noexcept {
+  if (err.code != ErrorCode::HttpError || !err.detail_code.has_value() ||
+      *err.detail_code != 409U) {
+    return std::nullopt;
+  }
+  return parse_position_mode_reject_reason(err.message);
+}
+
+Result<PositionModeAnswer> RestClient::position_mode() const {
+  auto j = get_json("/api/v1/account/position-mode", true);
+  if (!j) {
+    return std::unexpected(j.error());
+  }
+  if (!j->is_object()) {
+    return std::unexpected(
+        Error::make(ErrorCode::ParseError, "position-mode must be a json object"));
+  }
+  auto mode = parse_position_mode(json_string_or_empty(*j, "mode"));
+  if (!mode) {
+    return std::unexpected(mode.error());
+  }
+  PositionModeAnswer ans;
+  ans.mode = *mode;
+  ans.raw = std::move(*j);
+  return ans;
+}
+
+Result<PositionModeAnswer> RestClient::set_position_mode(PositionMode mode) const {
+  const nlohmann::json payload = {
+      {"mode", to_string(mode)},
+  };
+  auto j = request_json("PUT", "/api/v1/account/position-mode", true, payload);
+  if (!j) {
+    return std::unexpected(j.error());
+  }
+  if (!j->is_object()) {
+    return std::unexpected(
+        Error::make(ErrorCode::ParseError, "position-mode must be a json object"));
+  }
+  auto parsed = parse_position_mode(json_string_or_empty(*j, "mode"));
+  if (!parsed) {
+    return std::unexpected(parsed.error());
+  }
+  PositionModeAnswer ans;
+  ans.mode = *parsed;
+  ans.raw = std::move(*j);
+  return ans;
+}
+
 Result<AccountAnswer> RestClient::account() const {
   auto j = get_json("/api/v1/account", true);
   if (!j) {
@@ -1532,7 +1659,8 @@ Result<AccountAnswer> RestClient::account() const {
   auto seq = json_u64_field(*j, "seq");
   auto t = json_u64_field(*j, "t");
   auto position_count = json_u64_field(*j, "positionCount");
-  if (!seq || !t || !position_count) {
+  auto pos_mode = json_opt_position_mode(*j, "positionMode");
+  if (!seq || !t || !position_count || !pos_mode) {
     return std::unexpected(
         Error::make(ErrorCode::ParseError, "malformed numeric fields in account"));
   }
@@ -1540,6 +1668,7 @@ Result<AccountAnswer> RestClient::account() const {
   ans.seq = *seq;
   ans.t = *t;
   ans.position_count = *position_count;
+  ans.position_mode = *pos_mode;
   if (const auto it = j->find("collateral"); it != j->end() && !it->is_null()) {
     auto col = parse_collateral_totals(*it);
     if (!col) {
