@@ -902,7 +902,7 @@ Result<HttpResponse> RestClient::perform_request(std::string_view method,
     req.push_back(':');
     req.append(std::to_string(port_));
   }
-  req.append("\r\nAccept: application/json\r\nUser-Agent: xynthex-cpp/0.8.7\r\nConnection: close\r\n");
+  req.append("\r\nAccept: application/json\r\nUser-Agent: xynthex-cpp/0.8.8\r\nConnection: close\r\n");
   if (require_auth) {
     req.append("Authorization: Bearer ");
     req.append(bearer_token_);
@@ -943,6 +943,8 @@ Result<nlohmann::json> RestClient::request_json(
     std::string reason = "http status " + std::to_string(resp->status_code);
     std::optional<std::string> param;
     std::optional<std::string> detail;
+    std::optional<std::string> text;
+    std::optional<uint16_t> sub_code;
     try {
       const auto err_json = nlohmann::json::parse(resp->body);
       if (err_json.is_object()) {
@@ -951,12 +953,33 @@ Result<nlohmann::json> RestClient::request_json(
         }
         param = json_opt_string(err_json, "param");
         detail = json_opt_string(err_json, "detail");
+        if (const auto rep_it = err_json.find("reports");
+            rep_it != err_json.end() && rep_it->is_array() && !rep_it->empty() &&
+            (*rep_it)[0].is_object()) {
+          const auto& first = (*rep_it)[0];
+          if (auto t = json_opt_string(first, "text"); t.has_value() && !t->empty()) {
+            text = std::move(t);
+          }
+          if (const auto sc_it = first.find("subCode");
+              sc_it != first.end() && sc_it->is_number_unsigned()) {
+            const uint64_t raw = sc_it->get<uint64_t>();
+            if (raw <= 0xFFFFULL) {
+              sub_code = static_cast<uint16_t>(raw);
+            }
+          }
+        }
       }
     } catch (...) {
       // Preserve generic HTTP status reason when body is not JSON.
     }
+    if (text.has_value()) {
+      reason.append(" (");
+      reason.append(*text);
+      reason.push_back(')');
+    }
     return std::unexpected(Error::make(ErrorCode::HttpError, std::move(reason), resp->status_code,
-                                       std::move(param), std::move(detail)));
+                                       std::move(param), std::move(detail), std::nullopt,
+                                       std::move(text), sub_code));
   }
 
   try {

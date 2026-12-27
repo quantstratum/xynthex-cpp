@@ -41,18 +41,24 @@ struct Error {
   std::optional<std::string> param;
   std::optional<std::string> detail;
   std::optional<uint64_t> retry_after;
+  std::optional<std::string> text{};
+  std::optional<uint16_t> sub_code{};
 
   [[nodiscard]] static Error make(ErrorCode c, std::string msg,
                                   std::optional<uint16_t> detail_code_val = std::nullopt,
                                   std::optional<std::string> param_val = std::nullopt,
                                   std::optional<std::string> detail_val = std::nullopt,
-                                  std::optional<uint64_t> retry_after_val = std::nullopt) {
+                                  std::optional<uint64_t> retry_after_val = std::nullopt,
+                                  std::optional<std::string> text_val = std::nullopt,
+                                  std::optional<uint16_t> sub_code_val = std::nullopt) {
     return Error{c,
                  std::move(msg),
                  detail_code_val,
                  std::move(param_val),
                  std::move(detail_val),
-                 retry_after_val};
+                 retry_after_val,
+                 std::move(text_val),
+                 sub_code_val};
   }
 };
 
