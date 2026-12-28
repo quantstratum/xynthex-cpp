@@ -174,6 +174,26 @@ std::optional<PositionSide> position_side_from_reports(const std::vector<nlohman
   return std::nullopt;
 }
 
+std::optional<uint64_t> display_qty_from_reports(const std::vector<nlohmann::json>& reports) {
+  for (const auto& rep : reports) {
+    if (!rep.is_object()) {
+      continue;
+    }
+    const auto it = rep.find("displayQty");
+    if (it == rep.end() || it->is_null()) {
+      continue;
+    }
+    if (it->is_string()) {
+      if (auto v = parse_u64(it->get_ref<const std::string&>())) {
+        return *v;
+      }
+    } else if (it->is_number_unsigned()) {
+      return it->get<uint64_t>();
+    }
+  }
+  return std::nullopt;
+}
+
 Result<std::optional<uint64_t>> json_opt_u64(const nlohmann::json& obj, std::string_view key) {
   const auto it = obj.find(std::string(key));
   if (it == obj.end() || it->is_null()) {
@@ -270,45 +290,15 @@ std::vector<nlohmann::json> json_array_or_empty(const nlohmann::json& obj, std::
   return out;
 }
 
-Result<OpenOrder> parse_open_order(const nlohmann::json& j) {
-  if (!j.is_object()) {
-    return std::unexpected(Error::make(ErrorCode::ParseError, "open order must be a json object"));
-  }
-  auto order_id = json_u64_field(j, "orderId");
-  auto cl_ord_id = json_u64_field(j, "clOrdId");
-  auto session = json_u32_field(j, "session");
-  auto instrument = json_u32_field(j, "instrument");
-  auto side = side_from_ws(json_string_or_empty(j, "side"));
-  auto price = Uint128::from_string(json_string_or_empty(j, "price"));
-  auto leaves = json_u64_field(j, "leaves");
-  auto cum_qty = json_u64_field(j, "cumQty");
-  auto pos_side = json_opt_position_side(j, "positionSide");
-  if (!order_id || !cl_ord_id || !session || !instrument || !side || !price || !leaves || !cum_qty ||
-      !pos_side) {
-    return std::unexpected(Error::make(ErrorCode::ParseError, "malformed fields in OpenOrder"));
-  }
-  OpenOrder out;
-  out.order_id = *order_id;
-  out.cl_ord_id = *cl_ord_id;
-  out.session = *session;
-  out.instrument = *instrument;
-  out.side = *side;
-  out.price = *price;
-  out.leaves = *leaves;
-  out.cum_qty = *cum_qty;
-  out.status = json_string_or_empty(j, "status");
-  out.raw = j;
-  out.position_side = *pos_side;
-  return out;
-}
-
 Result<OrderView> parse_order_view(nlohmann::json&& j) {
   if (!j.is_object()) {
     return std::unexpected(Error::make(ErrorCode::ParseError, "order view must be a json object"));
   }
   auto top_pos_side = json_opt_position_side(j, "positionSide");
-  if (!top_pos_side) {
-    return std::unexpected(top_pos_side.error());
+  auto top_display_qty = json_opt_u64(j, "displayQty");
+  if (!top_pos_side || !top_display_qty) {
+    return std::unexpected(
+        Error::make(ErrorCode::ParseError, "malformed fields in OrderView"));
   }
   OrderView view;
   const auto it = j.find("order");
@@ -327,6 +317,13 @@ Result<OrderView> parse_order_view(nlohmann::json&& j) {
   } else {
     view.position_side = position_side_from_reports(view.reports);
   }
+  if (top_display_qty->has_value()) {
+    view.display_qty = *top_display_qty;
+  } else if (view.order.has_value() && view.order->display_qty.has_value()) {
+    view.display_qty = view.order->display_qty;
+  } else {
+    view.display_qty = display_qty_from_reports(view.reports);
+  }
   view.raw = std::move(j);
   return view;
 }
@@ -341,7 +338,9 @@ Result<OrderAnswer> parse_order_answer(nlohmann::json&& j) {
   auto cum_qty = json_opt_u64(j, "cumQty");
   auto leaves = json_opt_u64(j, "leaves");
   auto top_pos_side = json_opt_position_side(j, "positionSide");
-  if (!order_id || !cl_ord_id || !trigger_id || !cum_qty || !leaves || !top_pos_side) {
+  auto top_display_qty = json_opt_u64(j, "displayQty");
+  if (!order_id || !cl_ord_id || !trigger_id || !cum_qty || !leaves || !top_pos_side ||
+      !top_display_qty) {
     return std::unexpected(Error::make(ErrorCode::ParseError, "malformed numeric field in OrderAnswer"));
   }
   OrderAnswer ans;
@@ -356,6 +355,8 @@ Result<OrderAnswer> parse_order_answer(nlohmann::json&& j) {
   ans.reports = json_array_or_empty(j, "reports");
   ans.position_side =
       top_pos_side->has_value() ? *top_pos_side : position_side_from_reports(ans.reports);
+  ans.display_qty =
+      top_display_qty->has_value() ? *top_display_qty : display_qty_from_reports(ans.reports);
   ans.raw = std::move(j);
   return ans;
 }
@@ -646,6 +647,62 @@ std::string build_positions_query_string(const PositionsQuery& q) {
 }
 
 }  // namespace
+
+Result<OpenOrder> parse_open_order(const nlohmann::json& j) {
+  if (!j.is_object()) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "open order must be a json object"));
+  }
+  auto order_id = json_u64_field(j, "orderId");
+  auto cl_ord_id = json_u64_field(j, "clOrdId");
+  auto session = json_u32_field(j, "session");
+  auto instrument = json_u32_field(j, "instrument");
+  auto side = side_from_ws(json_string_or_empty(j, "side"));
+  auto price = Uint128::from_string(json_string_or_empty(j, "price"));
+  auto leaves = json_u64_field(j, "leaves");
+  auto cum_qty = json_u64_field(j, "cumQty");
+  auto pos_side = json_opt_position_side(j, "positionSide");
+  auto display_qty = json_opt_u64(j, "displayQty");
+  if (!order_id || !cl_ord_id || !session || !instrument || !side || !price || !leaves || !cum_qty ||
+      !pos_side || !display_qty) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "malformed fields in OpenOrder"));
+  }
+  OpenOrder out{};
+  out.order_id = *order_id;
+  out.cl_ord_id = *cl_ord_id;
+  out.session = *session;
+  out.instrument = *instrument;
+  out.side = *side;
+  out.price = *price;
+  out.leaves = *leaves;
+  out.cum_qty = *cum_qty;
+  out.status = json_string_or_empty(j, "status");
+  out.raw = j;
+  out.position_side = *pos_side;
+  out.display_qty = *display_qty;
+  return out;
+}
+
+Result<std::vector<LevelOrder>> parse_level_orders(const nlohmann::json& arr) {
+  if (!arr.is_array()) {
+    return std::unexpected(
+        Error::make(ErrorCode::ParseError, "level orders must be a json array"));
+  }
+  std::vector<LevelOrder> out;
+  out.reserve(arr.size());
+  for (const auto& elem : arr) {
+    if (!elem.is_object()) {
+      return std::unexpected(
+          Error::make(ErrorCode::ParseError, "level order entry must be a json object"));
+    }
+    auto oid = json_u64_field(elem, "orderId");
+    auto qty = json_u64_field(elem, "qty");
+    if (!oid || !qty) {
+      return std::unexpected(Error::make(ErrorCode::ParseError, "malformed LevelOrder entry"));
+    }
+    out.push_back(LevelOrder{*oid, *qty});
+  }
+  return out;
+}
 
 Result<CollateralTotals> parse_collateral_totals(const nlohmann::json& j) {
   if (!j.is_object()) {
@@ -1016,7 +1073,7 @@ Result<HttpResponse> RestClient::perform_request(std::string_view method,
     req.push_back(':');
     req.append(std::to_string(port_));
   }
-  req.append("\r\nAccept: application/json\r\nUser-Agent: xynthex-cpp/0.10.0\r\nConnection: close\r\n");
+  req.append("\r\nAccept: application/json\r\nUser-Agent: xynthex-cpp/0.11.0\r\nConnection: close\r\n");
   if (require_auth) {
     req.append("Authorization: Bearer ");
     req.append(bearer_token_);
@@ -1331,8 +1388,12 @@ Result<nlohmann::json> RestClient::funding(uint32_t id) const {
   return get_json("/api/v1/funding/" + std::to_string(id), true);
 }
 
-Result<BookAnswer> RestClient::book(uint32_t id) const {
-  auto j = get_json("/api/v1/book/" + std::to_string(id), true);
+Result<BookAnswer> RestClient::book(uint32_t id, bool orders) const {
+  std::string path = "/api/v1/book/" + std::to_string(id);
+  if (orders) {
+    path.append("?orders=true");
+  }
+  auto j = get_json(path, true);
   if (!j) {
     return std::unexpected(j.error());
   }
@@ -1360,14 +1421,22 @@ Result<BookAnswer> RestClient::book(uint32_t id) const {
         if (!px || !qty) {
           return std::unexpected(Error::make(ErrorCode::ParseError, "malformed book level object"));
         }
-        out.push_back(BookLevel{*px, *qty});
+        std::vector<LevelOrder> level_orders;
+        if (const auto oit = item.find("orders"); oit != item.end() && !oit->is_null()) {
+          auto parsed_orders = parse_level_orders(*oit);
+          if (!parsed_orders) {
+            return std::unexpected(parsed_orders.error());
+          }
+          level_orders = std::move(*parsed_orders);
+        }
+        out.push_back(BookLevel{*px, *qty, std::move(level_orders)});
       } else if (item.is_array() && item.size() >= 2U && item[0].is_string() && item[1].is_string()) {
         auto px = Uint128::from_string(item[0].get_ref<const std::string&>());
         auto qty = parse_u64(item[1].get_ref<const std::string&>());
         if (!px || !qty) {
           return std::unexpected(Error::make(ErrorCode::ParseError, "malformed book level tuple"));
         }
-        out.push_back(BookLevel{*px, *qty});
+        out.push_back(BookLevel{*px, *qty, {}});
       }
     }
     return out;
@@ -1402,11 +1471,19 @@ Result<BookAnswer> RestClient::book(uint32_t id) const {
       if (!px || !qty) {
         return std::unexpected(Error::make(ErrorCode::ParseError, "malformed book level object"));
       }
+      std::vector<LevelOrder> level_orders;
+      if (const auto oit = item.find("orders"); oit != item.end() && !oit->is_null()) {
+        auto parsed_orders = parse_level_orders(*oit);
+        if (!parsed_orders) {
+          return std::unexpected(parsed_orders.error());
+        }
+        level_orders = std::move(*parsed_orders);
+      }
       const std::string side = to_lower_ascii(json_string_or_empty(item, "side"));
       if (side == "bid" || side == "buy") {
-        ans.bids.push_back(BookLevel{*px, *qty});
+        ans.bids.push_back(BookLevel{*px, *qty, std::move(level_orders)});
       } else if (side == "ask" || side == "sell") {
-        ans.asks.push_back(BookLevel{*px, *qty});
+        ans.asks.push_back(BookLevel{*px, *qty, std::move(level_orders)});
       } else {
         return std::unexpected(Error::make(ErrorCode::ParseError, "unknown book level side"));
       }
@@ -1491,7 +1568,11 @@ Result<OrderAnswer> RestClient::place_order(const NewOrderBody& body) const {
   if (body.position_side.has_value()) {
     payload["positionSide"] = to_string(*body.position_side);
   }
-  auto j = request_json("POST", "/api/v1/orders", true, payload);
+  if (body.display_qty.has_value()) {
+    payload["displayQty"] = std::to_string(*body.display_qty);
+  }
+  auto j = request_json("POST", "/api/v1/orders", true,
+                        std::optional<nlohmann::json>(std::in_place, std::move(payload)));
   if (!j) {
     return std::unexpected(j.error());
   }

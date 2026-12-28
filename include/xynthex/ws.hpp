@@ -67,6 +67,7 @@ struct WsNewOrder {
   bool post_only{false};
   bool reduce_only{false};
   std::optional<PositionSide> position_side{};
+  std::optional<uint64_t> display_qty{};
 };
 
 /// Client `cancelOrder` payload.
@@ -165,6 +166,32 @@ enum class WsServerFrameKind : uint8_t {
 
 [[nodiscard]] WsServerFrameKind ws_server_frame_kind(std::string_view type_name) noexcept;
 
+/// Optional subscription flags for `WsClient::subscribe` (Xynthex 1.2.80+ / 1.2.83+).
+struct WsSubscribeOptions {
+  bool greeks{false};
+  bool orders{false};
+};
+
+/// One level in a WebSocket `bookSnapshot` or `bookDelta` frame.
+struct WsBookLevel {
+  Side side{Side::Buy};
+  Uint128 price{};
+  uint64_t qty{0};
+  /// Resting order queue at this level when subscribed with `orders: true` (ADR 0032).
+  std::optional<std::vector<LevelOrder>> orders{};
+};
+
+/// Decoded WebSocket `bookSnapshot` or `bookDelta` frame (Xynthex 1.2.83+).
+struct WsBookMessage {
+  uint64_t feed_seq{0};
+  uint64_t release_t{0};
+  uint32_t instrument{0};
+  uint64_t inst_seq{0};
+  uint32_t part{0};
+  bool last_part{true};
+  std::vector<WsBookLevel> levels{};
+};
+
 /// Decoded `collateral` frame (and `accountSnapshot.collateral`) with optional
 /// per-position and portfolio-level Greeks (Xynthex 1.2.80+).
 struct WsCollateral {
@@ -197,6 +224,16 @@ struct WsServerFrame {
   /// frames, including per-position and portfolio-level Greeks when subscribed with
   /// `greeks: true` (Xynthex 1.2.80+).
   std::optional<WsCollateral> collateral{};
+  /// Optional iceberg display quantity carried on `orderAccepted` and `openOrder` frames
+  /// (Xynthex 1.2.83+ / ADR 0031).
+  std::optional<uint64_t> display_qty{};
+  /// Optional decoded open order carried on `openOrder` frames (Xynthex 1.2.83+).
+  std::optional<OpenOrder> open_order{};
+  /// Decoded open orders carried on `accountSnapshot` frames (Xynthex 1.2.83+).
+  std::vector<OpenOrder> account_orders{};
+  /// Optional decoded book snapshot or delta carried on `bookSnapshot` and `bookDelta`
+  /// frames, including per-level order queues when subscribed with `orders: true` (ADR 0032).
+  std::optional<WsBookMessage> book{};
 };
 
 /// Default maximum number of unread server frames buffered by the background reader.
@@ -238,8 +275,13 @@ class WsClient {
 
   [[nodiscard]] Result<void> subscribe(uint32_t id, SubScope scope,
                                        std::span<const uint32_t> instruments = {},
-                                       bool greeks = false);
-  [[nodiscard]] Result<void> subscribe(uint32_t id, SubScope scope, bool greeks);
+                                       bool greeks = false, bool orders = false);
+  [[nodiscard]] Result<void> subscribe(uint32_t id, SubScope scope, bool greeks,
+                                       bool orders = false);
+  [[nodiscard]] Result<void> subscribe(uint32_t id, SubScope scope,
+                                       std::span<const uint32_t> instruments,
+                                       WsSubscribeOptions options);
+  [[nodiscard]] Result<void> subscribe(uint32_t id, SubScope scope, WsSubscribeOptions options);
   [[nodiscard]] Result<void> unsubscribe(uint32_t id, SubScope scope,
                                          std::span<const uint32_t> instruments = {});
   [[nodiscard]] Result<void> open_session(

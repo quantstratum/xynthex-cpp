@@ -130,9 +130,18 @@ struct InstrumentAnswer {
   nlohmann::json raw;
 };
 
-struct BookLevel {
-  Uint128 price;
+/// One resting order in a book level's queue, first to trade first (v1.2.83 / ADR 0032).
+struct LevelOrder {
+  uint64_t order_id{0};
   uint64_t qty{0};
+
+  constexpr bool operator==(const LevelOrder&) const = default;
+};
+
+struct BookLevel {
+  Uint128 price{};
+  uint64_t qty{0};
+  std::vector<LevelOrder> orders{};
 };
 
 struct BookAnswer {
@@ -158,6 +167,7 @@ struct OpenOrder {
   std::string status{};
   nlohmann::json raw{};
   std::optional<PositionSide> position_side{};
+  std::optional<uint64_t> display_qty{};
 };
 
 /// Response from `GET /api/v1/orders`.
@@ -172,6 +182,7 @@ struct OrderView {
   std::vector<nlohmann::json> reports;
   nlohmann::json raw;
   std::optional<PositionSide> position_side{};
+  std::optional<uint64_t> display_qty{};
 };
 
 /// Response from REST order and trigger mutation endpoints (HTTP 200 or 202).
@@ -187,6 +198,7 @@ struct OrderAnswer {
   std::vector<nlohmann::json> reports;
   nlohmann::json raw;
   std::optional<PositionSide> position_side{};
+  std::optional<uint64_t> display_qty{};
 };
 
 /// Response from `DELETE /api/v1/orders` (HTTP 200 or 202).
@@ -412,6 +424,7 @@ struct NewOrderBody {
   bool post_only{false};
   bool reduce_only{false};
   std::optional<PositionSide> position_side{};
+  std::optional<uint64_t> display_qty{};
 };
 
 /// Request body for `PUT /api/v1/orders/{orderId}` and `PUT /api/v1/client-orders/{clOrdId}`.
@@ -453,6 +466,12 @@ struct PlaceTriggerBody {
 
 /// Decode a `CollateralTotals` object from REST or WebSocket JSON.
 [[nodiscard]] Result<CollateralTotals> parse_collateral_totals(const nlohmann::json& j);
+
+/// Decode an `OpenOrder` object from REST or WebSocket JSON.
+[[nodiscard]] Result<OpenOrder> parse_open_order(const nlohmann::json& j);
+
+/// Decode an array of `LevelOrder` objects from REST or WebSocket JSON.
+[[nodiscard]] Result<std::vector<LevelOrder>> parse_level_orders(const nlohmann::json& arr);
 
 /// URL-encode a query parameter or path segment (RFC 3986 unreserved characters).
 [[nodiscard]] std::string url_encode(std::string_view input);
@@ -499,7 +518,7 @@ class RestClient {
   [[nodiscard]] Result<nlohmann::json> reference() const;
   [[nodiscard]] Result<MarksAnswer> marks(bool include_greeks = false) const;
   [[nodiscard]] Result<nlohmann::json> funding(uint32_t id) const;
-  [[nodiscard]] Result<BookAnswer> book(uint32_t id) const;
+  [[nodiscard]] Result<BookAnswer> book(uint32_t id, bool orders = false) const;
   [[nodiscard]] Result<nlohmann::json> trades(uint32_t id,
                                               std::optional<uint32_t> limit = std::nullopt) const;
   [[nodiscard]] Result<nlohmann::json> candles(std::string_view key,

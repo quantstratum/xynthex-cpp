@@ -11,7 +11,7 @@
 namespace xynthex {
 
 /// Target Xynthex server release that this client version is built and verified against.
-inline constexpr std::string_view kXynthexServerVersion = "1.2.80";
+inline constexpr std::string_view kXynthexServerVersion = "1.2.83";
 
 /// Categorized error codes returned by all xynthex-cpp operations.
 enum class ErrorCode : uint16_t {
@@ -128,7 +128,7 @@ struct Dec128 {
   [[nodiscard]] static Result<Dec128> from_string(std::string_view text);
 };
 
-/// Unified Xynthex reason codes (S1, 0..35).
+/// Unified Xynthex reason codes (S1, 0..36).
 enum class ReasonCode : uint8_t {
   UnknownInstrument = 0,
   NotActive = 1,
@@ -166,6 +166,7 @@ enum class ReasonCode : uint8_t {
   ReduceOnlyWouldIncrease = 33,
   UnknownPosition = 34,
   PositionSide = 35,
+  InvalidDisplayQty = 36,
 };
 
 [[nodiscard]] std::string_view reason_code_name(ReasonCode code) noexcept;

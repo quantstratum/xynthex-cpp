@@ -58,26 +58,28 @@ int main() {
     CHECK(!bad.has_value());
   }
 
-  // Unified ReasonCodes 0..35
+  // Unified ReasonCodes 0..36
   {
-    CHECK(kXynthexServerVersion == "1.2.80");
-    for (uint16_t i = 0; i <= 35U; ++i) {
+    CHECK(kXynthexServerVersion == "1.2.83");
+    for (uint16_t i = 0; i <= 36U; ++i) {
       const auto rc = reason_code_from_u16(i);
       CHECK(rc.has_value());
       CHECK(reason_code_name(*rc) != "Unknown");
       CHECK(to_string(*rc) == reason_code_name(*rc));
     }
-    CHECK(!reason_code_from_u16(36U).has_value());
+    CHECK(!reason_code_from_u16(37U).has_value());
     CHECK(reason_code_name(ReasonCode::UnknownInstrument) == "UnknownInstrument");
     CHECK(reason_code_name(ReasonCode::ReduceOnly) == "ReduceOnly");
     CHECK(reason_code_name(ReasonCode::PostOnlyWouldCross) == "PostOnlyWouldCross");
     CHECK(reason_code_name(ReasonCode::ReduceOnlyWouldIncrease) == "ReduceOnlyWouldIncrease");
     CHECK(reason_code_name(ReasonCode::UnknownPosition) == "UnknownPosition");
     CHECK(reason_code_name(ReasonCode::PositionSide) == "PositionSide");
+    CHECK(reason_code_name(ReasonCode::InvalidDisplayQty) == "InvalidDisplayQty");
     CHECK(static_cast<uint8_t>(ReasonCode::PostOnlyWouldCross) == 32U);
     CHECK(static_cast<uint8_t>(ReasonCode::ReduceOnlyWouldIncrease) == 33U);
     CHECK(static_cast<uint8_t>(ReasonCode::UnknownPosition) == 34U);
     CHECK(static_cast<uint8_t>(ReasonCode::PositionSide) == 35U);
+    CHECK(static_cast<uint8_t>(ReasonCode::InvalidDisplayQty) == 36U);
 
     const auto err = Error::make(ErrorCode::HttpError, "UnknownPosition", 404U, "positionId",
                                  "no open position with id pos-99");

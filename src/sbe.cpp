@@ -538,7 +538,7 @@ Result<FixpMessage> decode_fixp_message(std::span<const uint8_t> sbe_bytes) {
 }
 
 // ============================================================================
-// SBE-MD Encoding / Decoding (Schema 22617, Version 5, IDs 1..24)
+// SBE-MD Encoding / Decoding (Schema 22617, Version 6, IDs 1..25)
 // ============================================================================
 
 std::vector<uint8_t> encode_sbe_md_logon(std::string_view token) {
@@ -630,18 +630,6 @@ uint8_t sbe_wire_trigger_op(TriggerOp op) noexcept {
   return 0xFFU;
 }
 
-std::vector<uint8_t> encode_sbe_md_sub_impl(uint16_t template_id, const SbeMdSubscribe& msg) {
-  auto buf = begin_sbe_message(5U, template_id, kXynthexSchemaId, kXynthexVersion);
-  write_u32_le(buf, kSbeHeaderSize + 0U, msg.request_id);
-  buf[kSbeHeaderSize + 4U] = sbe_wire_scope(msg.scope);
-  append_u16_le(buf, 4U);  // group blockLength
-  append_u16_le(buf, static_cast<uint16_t>(msg.instruments.size()));
-  for (uint32_t inst : msg.instruments) {
-    append_u32_le(buf, inst);
-  }
-  return buf;
-}
-
 Result<std::vector<SbeBookLevel>> decode_book_levels(std::span<const uint8_t> buf, size_t& cursor) {
   if (cursor + 4U > buf.size()) {
     return std::unexpected(Error::make(ErrorCode::BufferTooShort, "truncated book levels group header"));
@@ -669,14 +657,59 @@ Result<std::vector<SbeBookLevel>> decode_book_levels(std::span<const uint8_t> bu
   }
   return levels;
 }
+Result<std::vector<SbeBookOrder>> decode_book_orders(std::span<const uint8_t> buf, size_t& cursor) {
+  if (cursor + 4U > buf.size()) {
+    return std::unexpected(Error::make(ErrorCode::BufferTooShort, "truncated book orders group header"));
+  }
+  const uint16_t grp_blk = read_u16_le(buf, cursor);
+  const uint16_t count = read_u16_le(buf, cursor + 2U);
+  cursor += 4U;
+  if (grp_blk < 33U) {
+    return std::unexpected(Error::make(ErrorCode::ProtocolError, "book order blockLength < 33"));
+  }
+  const size_t total = static_cast<size_t>(grp_blk) * static_cast<size_t>(count);
+  if (cursor + total > buf.size()) {
+    return std::unexpected(Error::make(ErrorCode::BufferTooShort, "truncated book orders entries"));
+  }
+  std::vector<SbeBookOrder> orders;
+  orders.reserve(count);
+  for (uint16_t i = 0; i < count; ++i) {
+    const auto entry = buf.subspan(cursor, grp_blk);
+    orders.push_back(SbeBookOrder{
+        .side = entry[0U],
+        .price = read_ticks128(entry, 1U),
+        .order_id = read_u64_le(entry, 17U),
+        .qty = read_u64_le(entry, 25U),
+    });
+    cursor += grp_blk;
+  }
+  return orders;
+}
 }  // namespace
 
 std::vector<uint8_t> encode_sbe_md_subscribe(const SbeMdSubscribe& msg) {
-  return encode_sbe_md_sub_impl(4U, msg);
+  auto buf = begin_sbe_message(6U, 4U, kXynthexSchemaId, kXynthexVersion);
+  write_u32_le(buf, kSbeHeaderSize + 0U, msg.request_id);
+  buf[kSbeHeaderSize + 4U] = sbe_wire_scope(msg.scope);
+  buf[kSbeHeaderSize + 5U] = msg.orders ? 1U : 0U;
+  append_u16_le(buf, 4U);  // group blockLength
+  append_u16_le(buf, static_cast<uint16_t>(msg.instruments.size()));
+  for (uint32_t inst : msg.instruments) {
+    append_u32_le(buf, inst);
+  }
+  return buf;
 }
 
 std::vector<uint8_t> encode_sbe_md_unsubscribe(const SbeMdSubscribe& msg) {
-  return encode_sbe_md_sub_impl(5U, msg);
+  auto buf = begin_sbe_message(5U, 5U, kXynthexSchemaId, kXynthexVersion);
+  write_u32_le(buf, kSbeHeaderSize + 0U, msg.request_id);
+  buf[kSbeHeaderSize + 4U] = sbe_wire_scope(msg.scope);
+  append_u16_le(buf, 4U);  // group blockLength
+  append_u16_le(buf, static_cast<uint16_t>(msg.instruments.size()));
+  for (uint32_t inst : msg.instruments) {
+    append_u32_le(buf, inst);
+  }
+  return buf;
 }
 
 Result<SbeMdMessage> decode_sbe_md_message(std::span<const uint8_t> sbe_bytes) {
@@ -939,13 +972,27 @@ Result<SbeMdMessage> decode_sbe_md_message(std::span<const uint8_t> sbe_bytes) {
       if (auto ok = require_block(*hdr, sbe_bytes, 12U); !ok) return std::unexpected(ok.error());
       return SbeDefinitionsEnd{read_u32_le(blk, 0U), read_u64_le(blk, 4U)};
     }
+    case 25U: {
+      if (auto ok = require_block(*hdr, sbe_bytes, 33U); !ok) return std::unexpected(ok.error());
+      auto orders = decode_book_orders(sbe_bytes, cursor);
+      if (!orders) return std::unexpected(orders.error());
+      return SbeBookOrders{
+          .feed_seq = read_u64_le(blk, 0U),
+          .release_t = read_u64_le(blk, 8U),
+          .instrument = read_u32_le(blk, 16U),
+          .inst_seq = read_u64_le(blk, 20U),
+          .part = read_u32_le(blk, 28U),
+          .last_part = blk[32U] != 0U,
+          .orders = std::move(*orders),
+      };
+    }
     default:
       return std::unexpected(Error::make(ErrorCode::Unsupported, "unknown SBE-MD template id"));
   }
 }
 
 // ============================================================================
-// SBE-OE Encoding / Decoding (Schema 22617, Version 5, IDs 100..130)
+// SBE-OE Encoding / Decoding (Schema 22617, Version 6, IDs 100..130)
 // ============================================================================
 
 namespace {
@@ -970,7 +1017,7 @@ std::vector<uint8_t> encode_sbe_credentials(const SbeCredentials& msg) {
 }
 
 std::vector<uint8_t> encode_sbe_new_order(const SbeNewOrder& msg) {
-  auto buf = begin_sbe_message(40U, 101U, kXynthexSchemaId, kXynthexVersion);
+  auto buf = begin_sbe_message(48U, 101U, kXynthexSchemaId, kXynthexVersion);
   write_u64_le(buf, kSbeHeaderSize + 0U, msg.cl_ord_id);
   write_u32_le(buf, kSbeHeaderSize + 8U, msg.instrument);
   buf[kSbeHeaderSize + 12U] = sbe_wire_side(msg.side);
@@ -981,6 +1028,7 @@ std::vector<uint8_t> encode_sbe_new_order(const SbeNewOrder& msg) {
   const uint8_t exec_inst =
       static_cast<uint8_t>(msg.exec_inst | position_side_to_exec_inst(msg.position_side));
   buf[kSbeHeaderSize + 39U] = exec_inst;
+  write_u64_le(buf, kSbeHeaderSize + 40U, msg.display_qty);
   return buf;
 }
 
@@ -1029,6 +1077,8 @@ Result<SbeNewOrder> decode_sbe_new_order(std::span<const uint8_t> sbe_bytes) {
     if (!ps) return std::unexpected(ps.error());
     pos_side = *ps;
   }
+  const uint64_t display_qty =
+      (hdr->version >= 6U && hdr->block_length >= 48U) ? read_u64_le(blk, 40U) : 0ULL;
 
   return SbeNewOrder{
       .cl_ord_id = read_u64_le(blk, 0U),
@@ -1040,6 +1090,7 @@ Result<SbeNewOrder> decode_sbe_new_order(std::span<const uint8_t> sbe_bytes) {
       .tif = tif,
       .exec_inst = exec_inst,
       .position_side = pos_side,
+      .display_qty = display_qty,
   };
 }
 
@@ -1129,8 +1180,10 @@ Result<SbeOeMessage> decode_sbe_oe_message(std::span<const uint8_t> sbe_bytes) {
       if (auto ok = require_block(*hdr, sbe_bytes, 115U); !ok) return std::unexpected(ok.error());
       auto ps = decode_v5_position_side(*hdr, blk, 115U);
       if (!ps) return std::unexpected(ps.error());
+      const uint64_t display_qty =
+          (hdr->version >= 6U && hdr->block_length >= 124U) ? read_u64_le(blk, 116U) : 0ULL;
       return SbeOrderAccepted{read_ord_hdr(blk), read_u64_le(blk, 87U), read_u32_le(blk, 95U),
-                              read_ticks128(blk, 99U), *ps};
+                              read_ticks128(blk, 99U), *ps, display_qty};
     }
     case 112U: {
       if (auto ok = require_block(*hdr, sbe_bytes, 103U); !ok) return std::unexpected(ok.error());
@@ -1337,10 +1390,14 @@ Result<SbeMdLogonAck> SbeMdClient::logon(std::string_view token) {
 }
 
 Result<void> SbeMdClient::subscribe(uint32_t request_id, SubScope scope,
-                                    std::span<const uint32_t> instruments) {
+                                    std::span<const uint32_t> instruments, bool orders) {
   SbeMdSubscribe req{request_id, scope,
-                     std::vector<uint32_t>(instruments.begin(), instruments.end())};
+                     std::vector<uint32_t>(instruments.begin(), instruments.end()), orders};
   return send_raw(encode_sbe_md_subscribe(req));
+}
+
+Result<void> SbeMdClient::subscribe(uint32_t request_id, SubScope scope, bool orders) {
+  return subscribe(request_id, scope, {}, orders);
 }
 
 Result<void> SbeMdClient::unsubscribe(uint32_t request_id, SubScope scope,

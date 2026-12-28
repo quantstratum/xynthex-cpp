@@ -216,6 +216,11 @@ Result<FixExecutionReport> parse_execution_report(const FixMessage& msg) {
       }
     }
   }
+  if (auto mf = msg.get(111U); mf.has_value() && !mf->empty()) {
+    if (auto parsed = parse_u64(*mf)) {
+      r.max_floor = *parsed;
+    }
+  }
   r.raw = msg;
   return r;
 }
@@ -511,6 +516,9 @@ Result<void> FixClient::new_order_single(const FixNewOrderSingle& req) {
     fields.push_back(
         FixField{77U, std::string(1U, position_effect_to_fix(req.side, *req.position_side))});
   }
+  if (req.max_floor.has_value() && *req.max_floor != 0ULL) {
+    fields.push_back(FixField{111U, std::to_string(*req.max_floor)});
+  }
   return send_message("D", fields);
 }
 
@@ -565,6 +573,9 @@ Result<void> FixClient::replace_order(const FixReplaceOrder& req) {
   fields.push_back(FixField{44U, req.price});
   if (req.time_in_force.has_value()) {
     fields.push_back(FixField{59U, std::string(1U, *req.time_in_force)});
+  }
+  if (req.max_floor.has_value() && *req.max_floor != 0ULL) {
+    fields.push_back(FixField{111U, std::to_string(*req.max_floor)});
   }
   return send_message("G", fields);
 }

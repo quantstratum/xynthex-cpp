@@ -210,6 +210,91 @@ Result<WsCollateral> parse_ws_collateral(const nlohmann::json& j) {
   return col;
 }
 
+Result<std::optional<uint64_t>> ws_opt_u64(const nlohmann::json& obj, const char* key) {
+  const auto it = obj.find(key);
+  if (it == obj.end() || it->is_null()) {
+    return std::nullopt;
+  }
+  if (it->is_string()) {
+    auto v = parse_u64(it->get_ref<const std::string&>());
+    if (!v) {
+      return std::unexpected(v.error());
+    }
+    return *v;
+  }
+  if (it->is_number_unsigned()) {
+    return it->get<uint64_t>();
+  }
+  return std::unexpected(
+      Error::make(ErrorCode::ParseError, std::string("expected u64 for ") + key));
+}
+
+Result<WsBookMessage> parse_ws_book_message(const nlohmann::json& obj) {
+  auto feed_seq = ws_opt_u64(obj, "feedSeq");
+  auto release_t = ws_opt_u64(obj, "releaseT");
+  auto inst_seq = ws_opt_u64(obj, "instSeq");
+  if (!feed_seq || !release_t || !inst_seq) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "malformed ws book header"));
+  }
+  WsBookMessage msg{};
+  msg.feed_seq = feed_seq->value_or(0ULL);
+  msg.release_t = release_t->value_or(0ULL);
+  msg.inst_seq = inst_seq->value_or(0ULL);
+  if (const auto it = obj.find("instrument"); it != obj.end() && it->is_number_unsigned()) {
+    msg.instrument = static_cast<uint32_t>(it->get<uint64_t>());
+  }
+  if (const auto it = obj.find("part"); it != obj.end() && it->is_number_unsigned()) {
+    msg.part = static_cast<uint32_t>(it->get<uint64_t>());
+  }
+  if (const auto it = obj.find("lastPart"); it != obj.end() && it->is_boolean()) {
+    msg.last_part = it->get<bool>();
+  }
+  const auto levels_it = obj.find("levels");
+  if (levels_it != obj.end() && levels_it->is_array()) {
+    msg.levels.reserve(levels_it->size());
+    for (const auto& item : *levels_it) {
+      if (!item.is_object()) {
+        return std::unexpected(Error::make(ErrorCode::ParseError, "ws book level must be an object"));
+      }
+      const auto side_it = item.find("side");
+      if (side_it == item.end() || !side_it->is_string()) {
+        return std::unexpected(Error::make(ErrorCode::ParseError, "ws book level missing side"));
+      }
+      const std::string side_str = to_lower_ascii(side_it->get_ref<const std::string&>());
+      Side side = Side::Buy;
+      if (side_str == "bid" || side_str == "buy") {
+        side = Side::Buy;
+      } else if (side_str == "ask" || side_str == "sell") {
+        side = Side::Sell;
+      } else {
+        return std::unexpected(Error::make(ErrorCode::ParseError, "unknown ws book level side"));
+      }
+      const auto px_it = item.find("price");
+      if (px_it == item.end() || !px_it->is_string()) {
+        return std::unexpected(Error::make(ErrorCode::ParseError, "ws book level missing price"));
+      }
+      auto px = Uint128::from_string(px_it->get_ref<const std::string&>());
+      auto qty = ws_opt_u64(item, "qty");
+      if (!px || !qty || !qty->has_value()) {
+        return std::unexpected(Error::make(ErrorCode::ParseError, "malformed ws book level"));
+      }
+      WsBookLevel lvl{};
+      lvl.side = side;
+      lvl.price = *px;
+      lvl.qty = **qty;
+      if (const auto oit = item.find("orders"); oit != item.end() && !oit->is_null()) {
+        auto parsed_orders = parse_level_orders(*oit);
+        if (!parsed_orders) {
+          return std::unexpected(parsed_orders.error());
+        }
+        lvl.orders = std::move(*parsed_orders);
+      }
+      msg.levels.push_back(std::move(lvl));
+    }
+  }
+  return msg;
+}
+
 Result<WsServerFrame> parse_ws_server_frame(std::string_view assembled) {
   try {
     nlohmann::json parsed = nlohmann::json::parse(assembled);
@@ -265,6 +350,40 @@ Result<WsServerFrame> parse_ws_server_frame(std::string_view assembled) {
           return std::unexpected(col.error());
         }
         out.collateral = std::move(*col);
+      }
+      if (const auto it = parsed.find("orders"); it != parsed.end() && it->is_array()) {
+        out.account_orders.reserve(it->size());
+        for (const auto& elem : *it) {
+          auto ord = parse_open_order(elem);
+          if (!ord) {
+            return std::unexpected(ord.error());
+          }
+          out.account_orders.push_back(std::move(*ord));
+        }
+      }
+    } else if (out.kind == WsServerFrameKind::OrderAccepted) {
+      auto dq = ws_opt_u64(parsed, "displayQty");
+      if (!dq) {
+        return std::unexpected(dq.error());
+      }
+      out.display_qty = *dq;
+    } else if (out.kind == WsServerFrameKind::OpenOrder) {
+      auto dq = ws_opt_u64(parsed, "displayQty");
+      if (!dq) {
+        return std::unexpected(dq.error());
+      }
+      out.display_qty = *dq;
+      if (auto ord = parse_open_order(parsed)) {
+        out.open_order = std::move(*ord);
+      }
+    } else if (out.kind == WsServerFrameKind::BookSnapshot ||
+               out.kind == WsServerFrameKind::BookDelta) {
+      if (const auto it = parsed.find("levels"); it != parsed.end() && it->is_array()) {
+        auto bk = parse_ws_book_message(parsed);
+        if (!bk) {
+          return std::unexpected(bk.error());
+        }
+        out.book = std::move(*bk);
       }
     }
     out.payload = std::move(parsed);
@@ -931,7 +1050,7 @@ Result<WsServerFrame> WsClient::hello(std::string_view token) {
 }
 
 Result<void> WsClient::subscribe(uint32_t id, SubScope scope,
-                                 std::span<const uint32_t> instruments, bool greeks) {
+                                 std::span<const uint32_t> instruments, bool greeks, bool orders) {
   nlohmann::json req = {
       {"type", "subscribe"},
       {"id", id},
@@ -943,11 +1062,24 @@ Result<void> WsClient::subscribe(uint32_t id, SubScope scope,
   if (greeks) {
     req["greeks"] = true;
   }
+  if (orders) {
+    req["orders"] = true;
+  }
   return send_json(req);
 }
 
-Result<void> WsClient::subscribe(uint32_t id, SubScope scope, bool greeks) {
-  return subscribe(id, scope, {}, greeks);
+Result<void> WsClient::subscribe(uint32_t id, SubScope scope, bool greeks, bool orders) {
+  return subscribe(id, scope, {}, greeks, orders);
+}
+
+Result<void> WsClient::subscribe(uint32_t id, SubScope scope,
+                                 std::span<const uint32_t> instruments,
+                                 WsSubscribeOptions options) {
+  return subscribe(id, scope, instruments, options.greeks, options.orders);
+}
+
+Result<void> WsClient::subscribe(uint32_t id, SubScope scope, WsSubscribeOptions options) {
+  return subscribe(id, scope, {}, options.greeks, options.orders);
 }
 
 Result<void> WsClient::unsubscribe(uint32_t id, SubScope scope,
@@ -999,6 +1131,9 @@ Result<void> WsClient::new_order(const WsNewOrder& req) {
   }
   if (req.position_side.has_value()) {
     msg["positionSide"] = to_string(*req.position_side);
+  }
+  if (req.display_qty.has_value()) {
+    msg["displayQty"] = std::to_string(*req.display_qty);
   }
   return send_json(msg);
 }

@@ -25,7 +25,7 @@ inline constexpr size_t kSbeMdMaxFrameBytes = 65536U;
 inline constexpr uint16_t kFixpSchemaId = 2748U;
 inline constexpr uint16_t kFixpVersion = 0U;
 inline constexpr uint16_t kXynthexSchemaId = 22617U;
-inline constexpr uint16_t kXynthexVersion = 5U;
+inline constexpr uint16_t kXynthexVersion = 6U;
 inline constexpr uint16_t kSbeSchemaVersion = kXynthexVersion;
 
 /// 8-byte little-endian SBE message header.
@@ -186,7 +186,7 @@ using FixpMessage =
 [[nodiscard]] std::string fixp_establishment_reject_name(uint8_t code);
 
 // ============================================================================
-// SBE-MD Templates (Schema 22617, Version 5, IDs 1..24)
+// SBE-MD Templates (Schema 22617, Version 6, IDs 1..25)
 // ============================================================================
 
 struct SbeMdLogon {
@@ -209,7 +209,8 @@ struct SbeMdLogonReject {
 struct SbeMdSubscribe {
   uint32_t request_id{0};
   SubScope scope{SubScope::All};
-  std::vector<uint32_t> instruments;
+  std::vector<uint32_t> instruments{};
+  bool orders{false};
 };
 
 struct SbeMdSubscribeAck {
@@ -398,6 +399,23 @@ struct SbeRunEnded {
   uint64_t feed_seq{0};
 };
 
+struct SbeBookOrder {
+  uint8_t side{0};
+  Uint128 price{};
+  uint64_t order_id{0};
+  uint64_t qty{0};
+};
+
+struct SbeBookOrders {
+  uint64_t feed_seq{0};
+  uint64_t release_t{0};
+  uint32_t instrument{0};
+  uint64_t inst_seq{0};
+  uint32_t part{0};
+  bool last_part{false};
+  std::vector<SbeBookOrder> orders{};
+};
+
 struct SbeDefinitionsEnd {
   uint32_t request_id{0};
   uint64_t def_seq{0};
@@ -408,7 +426,7 @@ using SbeMdMessage =
                  SbeInstrumentDefinition, SbeInstrumentStatus, SbeBookSnapshot, SbeBookDelta,
                  SbeTrade, SbeMark, SbeFundingRate, SbeIndexValue, SbeOptionForward, SbeFixing,
                  SbeSettlement, SbeRefSnapshot, SbeReleaseEnd, SbeHeartbeat, SbeRunStatus,
-                 SbeRunEnded, SbeDefinitionsEnd>;
+                 SbeRunEnded, SbeDefinitionsEnd, SbeBookOrders>;
 
 [[nodiscard]] std::vector<uint8_t> encode_sbe_md_logon(std::string_view token);
 [[nodiscard]] std::vector<uint8_t> encode_sbe_md_subscribe(const SbeMdSubscribe& msg);
@@ -416,7 +434,7 @@ using SbeMdMessage =
 [[nodiscard]] Result<SbeMdMessage> decode_sbe_md_message(std::span<const uint8_t> sbe_bytes);
 
 // ============================================================================
-// SBE-OE Templates (Schema 22617, Version 5, IDs 100..130)
+// SBE-OE Templates (Schema 22617, Version 6, IDs 100..130)
 // ============================================================================
 
 /// Common 33-byte report header (`RPT_HDR`).
@@ -458,6 +476,7 @@ struct SbeNewOrder {
   TimeInForce tif{TimeInForce::Gtc};
   uint8_t exec_inst{0};
   std::optional<PositionSide> position_side{};
+  uint64_t display_qty{0};
 };
 
 struct SbeMassCancel {
@@ -507,11 +526,12 @@ struct SbeSessionInfo {
 };
 
 struct SbeOrderAccepted {
-  SbeOrderHeader ord;
+  SbeOrderHeader ord{};
   uint64_t req_ref{0};
   uint32_t req_session{0};
   Uint128 limit{};
   std::optional<PositionSide> position_side{};
+  uint64_t display_qty{0};
 };
 
 struct SbeOrderRejected {
@@ -708,7 +728,9 @@ class SbeMdClient {
 
   [[nodiscard]] Result<SbeMdLogonAck> logon(std::string_view token);
   [[nodiscard]] Result<void> subscribe(uint32_t request_id, SubScope scope,
-                                       std::span<const uint32_t> instruments = {});
+                                       std::span<const uint32_t> instruments = {},
+                                       bool orders = false);
+  [[nodiscard]] Result<void> subscribe(uint32_t request_id, SubScope scope, bool orders);
   [[nodiscard]] Result<void> unsubscribe(uint32_t request_id, SubScope scope,
                                          std::span<const uint32_t> instruments = {});
   [[nodiscard]] Result<SbeMdMessage> read_message();

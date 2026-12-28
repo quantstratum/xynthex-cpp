@@ -570,5 +570,117 @@ int main() {
     CHECK(o5.has_value() && !o5->get(77U).has_value());
   }
 
+  // 8. Issue #34 (v1.2.83): FIX MaxFloor (tag 111) on NewOrderSingle (D), Replace (G), ExecutionReport (8)
+  {
+    auto mock = std::make_unique<MockStream>();
+    auto* raw_mock = mock.get();
+
+    const std::string er_ice = encode_fix_message(
+        "8", 1ULL, "XYNTHEX", "ACC77", "20261228-00:00:00.000",
+        std::array<FixField, 10>{
+            FixField{37U, "5001"},
+            FixField{11U, "7001"},
+            FixField{17U, "exec-ice"},
+            FixField{150U, "0"},
+            FixField{39U, "0"},
+            FixField{55U, "XYZ-PERP"},
+            FixField{54U, "1"},
+            FixField{14U, "0"},
+            FixField{151U, "10"},
+            FixField{111U, "2"},
+        });
+    const std::string er_plain = encode_fix_message(
+        "8", 2ULL, "XYNTHEX", "ACC77", "20261228-00:00:00.000",
+        std::array<FixField, 9>{
+            FixField{37U, "5002"},
+            FixField{11U, "7002"},
+            FixField{17U, "exec-plain"},
+            FixField{150U, "0"},
+            FixField{39U, "0"},
+            FixField{55U, "XYZ-PERP"},
+            FixField{54U, "1"},
+            FixField{14U, "0"},
+            FixField{151U, "10"},
+        });
+    raw_mock->push_rx(std::span<const uint8_t>(
+        reinterpret_cast<const uint8_t*>(er_ice.data()), er_ice.size()));
+    raw_mock->push_rx(std::span<const uint8_t>(
+        reinterpret_cast<const uint8_t*>(er_plain.data()), er_plain.size()));
+
+    auto fix = FixClient::from_stream(std::move(mock), 77U);
+
+    // D with max_floor = 2 emits 111=2
+    CHECK(fix.new_order_single({
+                 .cl_ord_id = 7001ULL,
+                 .symbol = "XYZ-PERP",
+                 .side = Side::Buy,
+                 .order_qty = 10ULL,
+                 .ord_type = '2',
+                 .price = "3001",
+                 .time_in_force = '1',
+                 .max_floor = 2ULL,
+             })
+              .has_value());
+    // D with max_floor = nullopt omits 111
+    CHECK(fix.new_order_single({
+                 .cl_ord_id = 7002ULL,
+                 .symbol = "XYZ-PERP",
+                 .side = Side::Buy,
+                 .order_qty = 10ULL,
+                 .ord_type = '2',
+                 .price = "3001",
+                 .time_in_force = '1',
+             })
+              .has_value());
+    // D with max_floor = 0 omits 111
+    CHECK(fix.new_order_single({
+                 .cl_ord_id = 7003ULL,
+                 .symbol = "XYZ-PERP",
+                 .side = Side::Buy,
+                 .order_qty = 10ULL,
+                 .ord_type = '2',
+                 .price = "3001",
+                 .time_in_force = '1',
+                 .max_floor = 0ULL,
+             })
+              .has_value());
+    // G with max_floor = 2 restates 111=2
+    CHECK(fix.replace_order({
+                 .cl_ord_id = 7004ULL,
+                 .orig_cl_ord_id = 7001ULL,
+                 .symbol = "XYZ-PERP",
+                 .side = Side::Buy,
+                 .order_qty = 12ULL,
+                 .price = "3002",
+                 .max_floor = 2ULL,
+             })
+              .has_value());
+
+    // Decode inbound ExecutionReports
+    auto rx1 = fix.read_message();
+    CHECK(rx1.has_value());
+    auto r1 = parse_execution_report(*rx1);
+    CHECK(r1.has_value() && r1->max_floor == 2ULL);
+
+    auto rx2 = fix.read_message();
+    CHECK(rx2.has_value());
+    auto r2 = parse_execution_report(*rx2);
+    CHECK(r2.has_value() && !r2->max_floor.has_value());
+
+    // Verify outbound FIX frames
+    auto tx_v = std::make_unique<MockStream>();
+    tx_v->push_rx(raw_mock->tx_bytes());
+    auto reader = FixClient::from_stream(std::move(tx_v), 77U);
+
+    auto m1 = reader.read_message();
+    CHECK(m1.has_value() && m1->msg_type == "D" && m1->get(111U) == "2");
+    auto m2 = reader.read_message();
+    CHECK(m2.has_value() && m2->msg_type == "D" && !m2->get(111U).has_value());
+    auto m3 = reader.read_message();
+    CHECK(m3.has_value() && m3->msg_type == "D" && !m3->get(111U).has_value());
+    auto m4 = reader.read_message();
+    CHECK(m4.has_value() && m4->msg_type == "G" && m4->get(111U) == "2");
+  }
+
   return 0;
 }
