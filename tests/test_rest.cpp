@@ -333,7 +333,7 @@ int main() {
     CHECK(last_req.find("DELETE /api/v1/session HTTP/1.1\r\n") == 0U);
 
     // 7. v1.2.1 endpoints: account, positions, position, fills(..., adl), Error param/detail, User-Agent
-    CHECK(last_req.find("User-Agent: xynthex-cpp/0.10.0\r\n") != std::string::npos);
+    CHECK(last_req.find("User-Agent: xynthex-cpp/0.11.0\r\n") != std::string::npos);
 
     // GET /api/v1/fills with adl=true
     next_status = "200 OK";
@@ -910,6 +910,87 @@ int main() {
                 "\r\n\r\n" + status_no_arb_body;
     auto st_no_arb = client.status();
     CHECK(st_no_arb.has_value() && st_no_arb->sealed && !st_no_arb->arbitrage.has_value());
+
+    // 13. Issue #34 (v1.2.83): Iceberg displayQty on REST orders + GET /api/v1/book/{id}?orders=true
+    // 13a. POST /api/v1/orders with display_qty emits "displayQty" and decodes it from reports
+    const std::string ice_order_ans =
+        R"({"outcome":"accepted","orderId":"5001","clOrdId":"13","status":"new","cumQty":"0","leaves":"10",)"
+        R"("reports":[{"type":"orderAccepted","orderId":"5001","clOrdId":"13","displayQty":"2"}]})";
+    next_resp = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(ice_order_ans.size()) +
+                "\r\n\r\n" + ice_order_ans;
+    NewOrderBody ice_req{};
+    ice_req.cl_ord_id = 13ULL;
+    ice_req.instrument = 42U;
+    ice_req.side = Side::Buy;
+    ice_req.qty = 10ULL;
+    ice_req.ord_type = OrdType::Limit;
+    ice_req.price = Uint128::from_u64(3001ULL);
+    ice_req.tif = TimeInForce::Gtc;
+    ice_req.display_qty = 2ULL;
+    auto ice_placed = client.place_order(ice_req);
+    CHECK(ice_placed.has_value());
+    CHECK(last_req.find(R"("displayQty":"2")") != std::string::npos);
+    CHECK(ice_placed->display_qty == 2ULL);
+
+    // Plain order omits displayQty
+    NewOrderBody plain_req = ice_req;
+    plain_req.display_qty = std::nullopt;
+    const std::string plain_order_ans =
+        R"({"outcome":"accepted","orderId":"5002","clOrdId":"13","status":"new","cumQty":"0","leaves":"10","reports":[]})";
+    next_resp = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(plain_order_ans.size()) +
+                "\r\n\r\n" + plain_order_ans;
+    auto plain_placed = client.place_order(plain_req);
+    CHECK(plain_placed.has_value());
+    CHECK(last_req.find("displayQty") == std::string::npos);
+    CHECK(!plain_placed->display_qty.has_value());
+
+    // 13b. GET /api/v1/orders and GET /api/v1/orders/{id} decode displayQty on OpenOrder / OrderView
+    const std::string ice_orders_body =
+        R"({"orders":[{"orderId":"5001","clOrdId":"13","session":2,"instrument":42,)"
+        R"("side":"buy","displayQty":"2","price":"3001","leaves":"6","cumQty":"4","status":"partiallyFilled"}]})";
+    next_resp = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(ice_orders_body.size()) +
+                "\r\n\r\n" + ice_orders_body;
+    auto ice_ords = client.orders();
+    CHECK(ice_ords.has_value() && ice_ords->orders.size() == 1U);
+    CHECK(ice_ords->orders[0].display_qty == 2ULL);
+
+    const std::string ice_view_body =
+        R"({"order":{"orderId":"5001","clOrdId":"13","session":2,"instrument":42,)"
+        R"("side":"buy","displayQty":"2","price":"3001","leaves":"6","cumQty":"4","status":"partiallyFilled"},)"
+        R"("reports":[{"type":"orderAccepted","orderId":"5001","displayQty":"2"}]})";
+    next_resp = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(ice_view_body.size()) +
+                "\r\n\r\n" + ice_view_body;
+    auto ice_view = client.order_by_id(5001ULL);
+    CHECK(ice_view.has_value() && ice_view->order.has_value());
+    CHECK(ice_view->order->display_qty == 2ULL && ice_view->display_qty == 2ULL);
+
+    // 13c. GET /api/v1/book/{id} (default omits ?orders=true) vs book(id, true) (?orders=true)
+    const std::string book_l2_body =
+        R"({"book":{"type":"bookSnapshot","feedSeq":"5","releaseT":"100","instrument":42,"instSeq":"7","part":0,"lastPart":true,)"
+        R"("levels":[{"side":"bid","price":"3001","qty":"5"}]},"feedSeq":"5","releaseT":"100"})";
+    next_resp = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(book_l2_body.size()) +
+                "\r\n\r\n" + book_l2_body;
+    auto bk_l2 = client.book(42U);
+    CHECK(bk_l2.has_value());
+    CHECK(last_req.starts_with("GET /api/v1/book/42 HTTP/1.1\r\n"));
+    CHECK(bk_l2->bids.size() == 1U && bk_l2->bids[0].orders.empty());
+
+    const std::string book_l3_body =
+        R"({"book":{"type":"bookSnapshot","feedSeq":"6","releaseT":"200","instrument":42,"instSeq":"8","part":0,"lastPart":true,)"
+        R"("levels":[)"
+        R"({"side":"bid","price":"3001","qty":"5","orders":[{"orderId":"101","qty":"3"},{"orderId":"102","qty":"2"}]},)"
+        R"({"side":"ask","price":"3002","qty":"4","orders":[{"orderId":"201","qty":"4"}]})"
+        R"(]},"feedSeq":"6","releaseT":"200"})";
+    next_resp = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(book_l3_body.size()) +
+                "\r\n\r\n" + book_l3_body;
+    auto bk_l3 = client.book(42U, true);
+    CHECK(bk_l3.has_value());
+    CHECK(last_req.starts_with("GET /api/v1/book/42?orders=true HTTP/1.1\r\n"));
+    CHECK(bk_l3->bids.size() == 1U && bk_l3->bids[0].orders.size() == 2U);
+    CHECK((bk_l3->bids[0].orders[0] == LevelOrder{101ULL, 3ULL}));
+    CHECK((bk_l3->bids[0].orders[1] == LevelOrder{102ULL, 2ULL}));
+    CHECK(bk_l3->asks.size() == 1U && bk_l3->asks[0].orders.size() == 1U);
+    CHECK((bk_l3->asks[0].orders[0] == LevelOrder{201ULL, 4ULL}));
   }
 
   return 0;

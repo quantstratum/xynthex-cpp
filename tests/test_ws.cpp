@@ -1177,6 +1177,135 @@ int main() {
 
       ws.close();
     }
+
+    // 13. Issue #34 (v1.2.83): Iceberg golden vectors + WS subscribe orders + bookSnapshot/bookDelta queues
+    {
+      auto mock = std::make_unique<MockStream>();
+      auto* raw = mock.get();
+
+      auto push_json = [&](std::string_view text) {
+        raw->push_rx(encode_ws_frame(
+            WsOpcode::Text,
+            std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(text.data()), text.size()),
+            false));
+      };
+
+      // Golden vector: open_order_iceberg (ws-orders.json)
+      push_json(
+          R"({"type":"openOrder","seq":"121","t":"1806048000000000000","orderId":"5001","clOrdId":"12","session":2,"instrument":42,"side":"buy","displayQty":"2","price":"3001","leaves":"6","cumQty":"4","status":"partiallyFilled"})");
+
+      // orderAccepted with displayQty
+      push_json(
+          R"({"type":"orderAccepted","acctSeq":"7","seq":"120","index":2,"t":"1806048000000000000","session":3,"replayed":false,"orderId":"5001","clOrdId":"13","instrument":42,"side":"buy","cumQty":"0","cumCash":"0","leaves":"10","status":"new","reqRef":"13","reqSession":3,"limit":"3001","displayQty":"2"})");
+
+      // accountSnapshot with an iceberg open order
+      push_json(
+          R"({"type":"accountSnapshot","id":4,"seq":"121","t":"1806048000000000000","orders":[{"orderId":"5001","clOrdId":"13","session":2,"instrument":42,"side":"buy","displayQty":"2","price":"3001","leaves":"6","cumQty":"4","status":"partiallyFilled"}],"positions":[],"collateral":null,"liquidation":null})");
+
+      // bookSnapshot and bookDelta with per-level orders (ADR 0032)
+      push_json(
+          R"({"type":"bookSnapshot","feedSeq":"10","releaseT":"1000","instrument":42,"instSeq":"5","part":0,"lastPart":true,"levels":[{"side":"bid","price":"3001","qty":"5","orders":[{"orderId":"5001","qty":"2"},{"orderId":"5002","qty":"3"}]}]})");
+      push_json(
+          R"({"type":"bookDelta","feedSeq":"11","releaseT":"1100","instrument":42,"instSeq":"6","part":0,"lastPart":true,"levels":[{"side":"bid","price":"3001","qty":"3","orders":[{"orderId":"5002","qty":"3"}]}]})");
+
+      auto ws = WsClient::from_stream(std::move(mock));
+
+      // Outbound golden vector: new_order_iceberg (ws-orders.json)
+      CHECK(ws.new_order(WsNewOrder{
+                    .req_id = 13ULL,
+                    .cl_ord_id = 13ULL,
+                    .instrument = 42U,
+                    .side = Side::Buy,
+                    .qty = 10ULL,
+                    .ord_type = OrdType::Limit,
+                    .price = Uint128::from_u64(3001ULL),
+                    .tif = TimeInForce::Gtc,
+                    .display_qty = 2ULL,
+                })
+                .has_value());
+
+      // Outbound subscribe with and without orders
+      const std::array<uint32_t, 1> insts = {42U};
+      CHECK(ws.subscribe(10U, SubScope::Instruments, insts).has_value());
+      CHECK(ws.subscribe(11U, SubScope::Instruments, insts, WsSubscribeOptions{.orders = true})
+                .has_value());
+      CHECK(ws.subscribe(12U, SubScope::All, WsSubscribeOptions{.greeks = true, .orders = true})
+                .has_value());
+
+      // Verify open_order_iceberg
+      auto f1 = ws.read_server_frame();
+      CHECK(f1.has_value() && f1->kind == WsServerFrameKind::OpenOrder);
+      CHECK(f1->display_qty == 2ULL);
+      CHECK(f1->open_order.has_value() && f1->open_order->order_id == 5001ULL &&
+            f1->open_order->display_qty == 2ULL && f1->open_order->leaves == 6ULL);
+
+      // Verify orderAccepted with displayQty
+      auto f2 = ws.read_server_frame();
+      CHECK(f2.has_value() && f2->kind == WsServerFrameKind::OrderAccepted);
+      CHECK(f2->display_qty == 2ULL);
+
+      // Verify accountSnapshot.orders
+      auto f3 = ws.read_server_frame();
+      CHECK(f3.has_value() && f3->kind == WsServerFrameKind::AccountSnapshot);
+      CHECK(f3->account_orders.size() == 1U && f3->account_orders[0].order_id == 5001ULL &&
+            f3->account_orders[0].display_qty == 2ULL);
+
+      // Verify bookSnapshot & bookDelta with orders
+      auto f4 = ws.read_server_frame();
+      CHECK(f4.has_value() && f4->kind == WsServerFrameKind::BookSnapshot && f4->book.has_value());
+      CHECK(f4->book->instrument == 42U && f4->book->inst_seq == 5ULL &&
+            f4->book->levels.size() == 1U);
+      CHECK(f4->book->levels[0].orders.has_value() && f4->book->levels[0].orders->size() == 2U);
+      CHECK(((*f4->book->levels[0].orders)[0] == LevelOrder{5001ULL, 2ULL}));
+      CHECK(((*f4->book->levels[0].orders)[1] == LevelOrder{5002ULL, 3ULL}));
+
+      auto f5 = ws.read_server_frame();
+      CHECK(f5.has_value() && f5->kind == WsServerFrameKind::BookDelta && f5->book.has_value());
+      CHECK(f5->book->inst_seq == 6ULL && f5->book->levels.size() == 1U);
+      CHECK(f5->book->levels[0].orders.has_value() && f5->book->levels[0].orders->size() == 1U);
+      CHECK(((*f5->book->levels[0].orders)[0] == LevelOrder{5002ULL, 3ULL}));
+
+      // Verify outbound frames
+      MockStream tx_reader;
+      tx_reader.push_rx(raw->tx_bytes());
+
+      auto out1 = read_ws_frame(tx_reader);
+      CHECK(out1.has_value());
+      auto j1 = nlohmann::json::parse(out1->payload);
+      CHECK(j1 == nlohmann::json({{"type", "newOrder"},
+                                  {"reqId", "13"},
+                                  {"clOrdId", "13"},
+                                  {"instrument", 42},
+                                  {"side", "buy"},
+                                  {"qty", "10"},
+                                  {"ordType", "limit"},
+                                  {"price", "3001"},
+                                  {"tif", "gtc"},
+                                  {"displayQty", "2"}}));
+
+      auto out2 = read_ws_frame(tx_reader);
+      CHECK(out2.has_value());
+      auto j2 = nlohmann::json::parse(out2->payload);
+      CHECK(j2["type"] == "subscribe" && j2["id"] == 10 && !j2.contains("orders") &&
+            !j2.contains("greeks"));
+
+      auto out3 = read_ws_frame(tx_reader);
+      CHECK(out3.has_value());
+      auto j3 = nlohmann::json::parse(out3->payload);
+      CHECK(j3["type"] == "subscribe" && j3["id"] == 11 && j3["orders"] == true &&
+            !j3.contains("greeks"));
+
+      auto out4 = read_ws_frame(tx_reader);
+      CHECK(out4.has_value());
+      auto j4 = nlohmann::json::parse(out4->payload);
+      CHECK(j4 == nlohmann::json({{"type", "subscribe"},
+                                  {"id", 12},
+                                  {"scope", "all"},
+                                  {"greeks", true},
+                                  {"orders", true}}));
+
+      ws.close();
+    }
   }
 
   return 0;

@@ -87,6 +87,7 @@ struct FixExecutionReport {
   FixMessage raw;
   std::optional<char> position_effect{};        // 77: 'O' or 'C'
   std::optional<PositionSide> position_side{};  // derived from side (54) + position_effect (77)
+  std::optional<uint64_t> max_floor{};          // 111: iceberg display quantity
 };
 
 /// Typed OrderCancelReject (35=9).
@@ -165,6 +166,7 @@ struct FixNewOrderSingle {
   std::optional<std::string> account{};     // 1
   std::string transact_time{};              // 60 (auto-filled UTC if empty)
   std::optional<PositionSide> position_side{};  // 77: O/C derived from side + position_side
+  std::optional<uint64_t> max_floor{};          // 111: MaxFloor (iceberg display qty; omitted if nullopt/0)
 };
 
 /// Parameters for OrderMassCancelRequest (35=q).
@@ -203,6 +205,7 @@ struct FixReplaceOrder {
   std::optional<std::string> account{};   // 1
   std::optional<char> time_in_force{};    // 59 (e.g. '1')
   std::string transact_time{};            // 60 (auto-filled UTC if empty)
+  std::optional<uint64_t> max_floor{};    // 111: optional restatement of iceberg display qty
 };
 
 /// Format current UTC timestamp as FIX SendingTime/TransactTime (`YYYYMMDD-HH:MM:SS.sss`).

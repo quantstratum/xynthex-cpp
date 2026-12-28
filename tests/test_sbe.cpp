@@ -80,33 +80,43 @@ int main() {
     CHECK(std::get<FixpSequence>(*msg).next_seq_no == 42ULL);
   }
 
-  // 2. SBE-OE outbound block lengths & offsets (100..107, schema version 5)
+  // 2. SBE-OE outbound block lengths & offsets (100..107, schema version 6)
   {
-    CHECK(kXynthexVersion == 5U);
-    CHECK(kSbeSchemaVersion == 5U);
+    CHECK(kXynthexVersion == 6U);
+    CHECK(kSbeSchemaVersion == 6U);
 
     const auto creds = encode_sbe_credentials({77U, CancelOnDisconnect::On, "tok"});
     auto h = decode_sbe_header(creds);
     CHECK(h && h->block_length == 5U && h->template_id == 100U && h->schema_id == 22617U &&
-           h->version == 5U);
+           h->version == 6U);
     CHECK(creds.size() == 8U + 5U + 2U + 3U);
 
     const auto no = encode_sbe_new_order({1001ULL, 5U, Side::Buy, 10ULL, OrdType::Limit,
                                           Uint128::from_u64(10050ULL), TimeInForce::Gtc,
                                           static_cast<uint8_t>(kExecInstPostOnly | kExecInstReduceOnly)});
     h = decode_sbe_header(no);
-    CHECK(h && h->block_length == 40U && h->template_id == 101U && h->version == 5U);
-    CHECK(no.size() == 8U + 40U);
+    CHECK(h && h->block_length == 48U && h->template_id == 101U && h->version == 6U);
+    CHECK(no.size() == 8U + 48U);
     CHECK(no[8U + 12U] == 0U);  // side = Buy (0-based wire enum)
     CHECK(no[8U + 21U] == 0U);  // ordType = Limit (0-based wire enum)
     CHECK(no[8U + 38U] == 0U);  // tif = GTC (0-based wire enum)
     CHECK(no[8U + 39U] == 0x03U);  // execInst = postOnly | reduceOnly
 
-    // Decode v5 NewOrder (blockLength 40)
-    auto dec_no_v5 = decode_sbe_new_order(no);
+    // Decode v6 NewOrder (blockLength 48)
+    auto dec_no_v6 = decode_sbe_new_order(no);
+    CHECK(dec_no_v6.has_value());
+    CHECK(dec_no_v6->cl_ord_id == 1001ULL && dec_no_v6->instrument == 5U &&
+          dec_no_v6->exec_inst == 0x03U && !dec_no_v6->position_side.has_value() &&
+          dec_no_v6->display_qty == 0ULL);
+
+    // Backwards-compatible decode of v5 NewOrder (blockLength 40)
+    std::vector<uint8_t> no_v5(no.begin(), no.begin() + 8 + 40);
+    put_u16(no_v5, 0U, 40U);
+    put_u16(no_v5, 6U, 5U);
+    auto dec_no_v5 = decode_sbe_new_order(no_v5);
     CHECK(dec_no_v5.has_value());
-    CHECK(dec_no_v5->cl_ord_id == 1001ULL && dec_no_v5->instrument == 5U &&
-          dec_no_v5->exec_inst == 0x03U && !dec_no_v5->position_side.has_value());
+    CHECK(dec_no_v5->cl_ord_id == 1001ULL && dec_no_v5->exec_inst == 0x03U &&
+          dec_no_v5->display_qty == 0ULL);
 
     // Backwards-compatible decode of v3 NewOrder (blockLength 39)
     std::vector<uint8_t> no_v3(no.begin(), no.begin() + 8 + 39);
@@ -115,12 +125,12 @@ int main() {
     auto dec_no_v3 = decode_sbe_new_order(no_v3);
     CHECK(dec_no_v3.has_value());
     CHECK(dec_no_v3->cl_ord_id == 1001ULL && dec_no_v3->exec_inst == 0U &&
-          !dec_no_v3->position_side.has_value());
+          !dec_no_v3->position_side.has_value() && dec_no_v3->display_qty == 0ULL);
 
     // MassCancel (107), blockLength = 7
     const auto mc = encode_sbe_mass_cancel({MassCancelScope::Instrument, 42U, MassCancelSide::Sell, true});
     h = decode_sbe_header(mc);
-    CHECK(h && h->block_length == 7U && h->template_id == 107U && h->version == 5U);
+    CHECK(h && h->block_length == 7U && h->template_id == 107U && h->version == 6U);
     CHECK(mc.size() == 8U + 7U);
     CHECK(mc[8U + 0U] == 1U);   // scope = Instrument
     CHECK(mc[8U + 1U] == 42U);  // instrument LE byte 0
@@ -641,7 +651,7 @@ int main() {
         .exec_inst = kExecInstPostOnly,
         .position_side = PositionSide::Long,
     });
-    CHECK(no_long.size() == 8U + 40U);
+    CHECK(no_long.size() == 8U + 48U);
     CHECK(no_long[8U + 39U] == static_cast<uint8_t>(kExecInstPostOnly | kExecInstLongLeg));
     auto dec_long = decode_sbe_new_order(no_long);
     CHECK(dec_long.has_value() && dec_long->position_side == PositionSide::Long &&
@@ -685,7 +695,7 @@ int main() {
         .position_side = PositionSide::Short,
     });
     auto pt_hdr = decode_sbe_header(pt_short);
-    CHECK(pt_hdr && pt_hdr->block_length == 67U && pt_hdr->version == 5U);
+    CHECK(pt_hdr && pt_hdr->block_length == 67U && pt_hdr->version == kXynthexVersion);
     CHECK(pt_short.size() == 8U + 67U && pt_short[8U + 66U] == 2U);
 
     // 8c. All v5 inbound reports with positionSide
@@ -809,6 +819,108 @@ int main() {
     auto ta4 = make_sbe(119U, 125U, kXynthexSchemaId, 4U);
     auto dec_ta4 = decode_sbe_oe_message(ta4);
     CHECK(dec_ta4.has_value() && !std::get<SbeTriggerAccepted>(*dec_ta4).position_side.has_value());
+  }
+
+  // 9. Issue #34 (v1.2.83): SBE v6 Subscribe.orders, BookOrders (25), NewOrder & OrderAccepted displayQty
+  {
+    // 9a. Subscribe (id 4, blockLength = 6) with orders=false vs orders=true, Unsubscribe (id 5, blockLength = 5)
+    const auto sub0 = encode_sbe_md_subscribe({10U, SubScope::Instruments, {42U}, false});
+    auto h = decode_sbe_header(sub0);
+    CHECK(h && h->block_length == 6U && h->template_id == 4U && h->version == 6U);
+    CHECK(sub0[8U + 5U] == 0U);
+    CHECK(sub0.size() == 8U + 6U + 4U + 4U);
+
+    const auto sub1 = encode_sbe_md_subscribe({11U, SubScope::Instruments, {42U}, true});
+    h = decode_sbe_header(sub1);
+    CHECK(h && h->block_length == 6U && h->template_id == 4U && h->version == 6U);
+    CHECK(sub1[8U + 5U] == 1U);
+
+    const auto unsub = encode_sbe_md_unsubscribe({12U, SubScope::Instruments, {42U}});
+    h = decode_sbe_header(unsub);
+    CHECK(h && h->block_length == 5U && h->template_id == 5U && h->version == 6U);
+    CHECK(unsub.size() == 8U + 5U + 4U + 4U);
+
+    // SbeMdClient::subscribe with orders=true
+    auto mock_md = std::make_unique<MockStream>();
+    const MockStream* md_wire = mock_md.get();
+    auto md = SbeMdClient::from_stream(std::move(mock_md));
+    const std::array<uint32_t, 1> insts = {42U};
+    CHECK(md.subscribe(20U, SubScope::Instruments, insts, true).has_value());
+    CHECK(md.subscribe(21U, SubScope::All, true).has_value());
+    CHECK(md_wire->tx_bytes().size() > 20U);
+
+    // 9b. BookOrders (template 25, blockLength = 33, group blockLength = 33)
+    auto bo = make_sbe(33U, 25U, kXynthexSchemaId, 6U);
+    put_u64(bo, 8U + 0U, 100ULL);   // feedSeq
+    put_u64(bo, 8U + 8U, 2000ULL);  // releaseT
+    put_u32(bo, 8U + 16U, 42U);     // instrument
+    put_u64(bo, 8U + 20U, 7ULL);    // instSeq
+    put_u32(bo, 8U + 28U, 0U);      // part
+    bo[8U + 32U] = 1U;              // lastPart
+    // groupSizeEncoding: blockLength = 33, numInGroup = 2
+    const size_t grp_off = bo.size();
+    bo.resize(grp_off + 4U + 2U * 33U, 0U);
+    put_u16(bo, grp_off, 33U);
+    put_u16(bo, grp_off + 2U, 2U);
+    const size_t e0 = grp_off + 4U;
+    bo[e0 + 0U] = 0U;                 // bid
+    put_u64(bo, e0 + 1U, 3001ULL);    // price.lo
+    put_u64(bo, e0 + 17U, 5001ULL);   // orderId
+    put_u64(bo, e0 + 25U, 2ULL);      // qty
+    const size_t e1 = e0 + 33U;
+    bo[e1 + 0U] = 1U;                 // ask
+    put_u64(bo, e1 + 1U, 3002ULL);    // price.lo
+    put_u64(bo, e1 + 17U, 5002ULL);   // orderId
+    put_u64(bo, e1 + 25U, 5ULL);      // qty
+
+    auto dec_bo = decode_sbe_md_message(bo);
+    CHECK(dec_bo.has_value() && std::holds_alternative<SbeBookOrders>(*dec_bo));
+    const auto& bords = std::get<SbeBookOrders>(*dec_bo);
+    CHECK(bords.feed_seq == 100ULL && bords.release_t == 2000ULL && bords.instrument == 42U &&
+          bords.inst_seq == 7ULL && bords.part == 0U && bords.last_part);
+    CHECK(bords.orders.size() == 2U);
+    CHECK(bords.orders[0].side == 0U && bords.orders[0].price == Uint128::from_u64(3001ULL) &&
+          bords.orders[0].order_id == 5001ULL && bords.orders[0].qty == 2ULL);
+    CHECK(bords.orders[1].side == 1U && bords.orders[1].price == Uint128::from_u64(3002ULL) &&
+          bords.orders[1].order_id == 5002ULL && bords.orders[1].qty == 5ULL);
+
+    // 9c. NewOrder (101) v6 with display_qty = 2
+    const auto ice_no = encode_sbe_new_order(SbeNewOrder{
+        .cl_ord_id = 13ULL,
+        .instrument = 42U,
+        .side = Side::Buy,
+        .qty = 10ULL,
+        .ord_type = OrdType::Limit,
+        .price = Uint128::from_u64(3001ULL),
+        .tif = TimeInForce::Gtc,
+        .exec_inst = 0U,
+        .position_side = PositionSide::Long,
+        .display_qty = 2ULL,
+    });
+    auto dec_ice_no = decode_sbe_new_order(ice_no);
+    CHECK(dec_ice_no.has_value());
+    CHECK(dec_ice_no->cl_ord_id == 13ULL && dec_ice_no->qty == 10ULL &&
+          dec_ice_no->position_side == PositionSide::Long && dec_ice_no->display_qty == 2ULL);
+
+    // 9d. OrderAccepted (111) v6 (124B) with display_qty = 2 vs v5 (116B) backward compat
+    auto oa6 = make_sbe(124U, 111U, kXynthexSchemaId, 6U);
+    put_u64(oa6, 8U + 33U, 5001ULL);
+    oa6[8U + 115U] = 1U;  // Long
+    put_u64(oa6, 8U + 116U, 2ULL);  // displayQty = 2
+    auto dec_oa6 = decode_sbe_oe_message(oa6);
+    CHECK(dec_oa6.has_value() && std::holds_alternative<SbeOrderAccepted>(*dec_oa6));
+    const auto& v6 = std::get<SbeOrderAccepted>(*dec_oa6);
+    CHECK(v6.ord.order_id == 5001ULL && v6.position_side == PositionSide::Long &&
+          v6.display_qty == 2ULL);
+
+    auto oa5 = make_sbe(116U, 111U, kXynthexSchemaId, 5U);
+    put_u64(oa5, 8U + 33U, 5002ULL);
+    oa5[8U + 115U] = 2U;  // Short
+    auto dec_oa5 = decode_sbe_oe_message(oa5);
+    CHECK(dec_oa5.has_value() && std::holds_alternative<SbeOrderAccepted>(*dec_oa5));
+    const auto& v5 = std::get<SbeOrderAccepted>(*dec_oa5);
+    CHECK(v5.ord.order_id == 5002ULL && v5.position_side == PositionSide::Short &&
+          v5.display_qty == 0ULL);
   }
 
   return 0;
