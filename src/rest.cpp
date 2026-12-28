@@ -484,43 +484,6 @@ Result<ClosedTotals> parse_closed_totals(const nlohmann::json& j) {
   return out;
 }
 
-Result<CollateralTotals> parse_collateral_totals(const nlohmann::json& j) {
-  if (!j.is_object()) {
-    return std::unexpected(
-        Error::make(ErrorCode::ParseError, "collateral totals must be a json object"));
-  }
-  auto seq = json_u64_field(j, "seq");
-  auto t = json_u64_field(j, "t");
-  auto cash = json_i128_field(j, "cash");
-  auto xyz = json_i128_field(j, "xyz");
-  auto equity = json_i128_field(j, "equity");
-  auto collateral = json_i128_field(j, "collateral");
-  auto im = json_i128_field(j, "im");
-  auto mm = json_i128_field(j, "mm");
-  if (!seq || !t || !cash || !xyz || !equity || !collateral || !im || !mm) {
-    return std::unexpected(
-        Error::make(ErrorCode::ParseError, "malformed fields in CollateralTotals"));
-  }
-  CollateralTotals out;
-  out.seq = *seq;
-  out.t = *t;
-  out.cash = *cash;
-  out.xyz = *xyz;
-  out.equity = *equity;
-  out.collateral = *collateral;
-  out.im = *im;
-  out.mm = *mm;
-  if (const auto it = j.find("closed"); it != j.end() && !it->is_null()) {
-    auto closed = parse_closed_totals(*it);
-    if (!closed) {
-      return std::unexpected(closed.error());
-    }
-    out.closed = *closed;
-  }
-  out.raw = j;
-  return out;
-}
-
 Result<Liquidation> parse_liquidation(const nlohmann::json& j) {
   if (!j.is_object()) {
     return std::unexpected(Error::make(ErrorCode::ParseError, "liquidation must be a json object"));
@@ -612,7 +575,7 @@ Result<Greeks> parse_greeks(const nlohmann::json& j) {
   if (!j.is_object()) {
     return std::unexpected(Error::make(ErrorCode::ParseError, "greeks must be a json object"));
   }
-  Greeks out;
+  Greeks out{};
   out.delta = json_string_or_empty(j, "delta");
   out.gamma = json_string_or_empty(j, "gamma");
   out.vega = json_string_or_empty(j, "vega");
@@ -620,88 +583,30 @@ Result<Greeks> parse_greeks(const nlohmann::json& j) {
   return out;
 }
 
-Result<PositionGreeks> parse_position_greeks(const nlohmann::json& j) {
+Result<Mark> parse_mark(const nlohmann::json& j) {
   if (!j.is_object()) {
-    return std::unexpected(
-        Error::make(ErrorCode::ParseError, "position greeks must be a json object"));
+    return std::unexpected(Error::make(ErrorCode::ParseError, "mark must be a json object"));
   }
-  PositionGreeks out;
-  out.forward = json_string_or_empty(j, "forward");
-  out.iv = json_opt_string(j, "iv");
-  if (const auto it = j.find("unit"); it != j.end() && !it->is_null()) {
-    auto g = parse_greeks(*it);
-    if (!g) {
-      return std::unexpected(g.error());
-    }
-    out.unit = std::move(*g);
+  auto inst = json_u32_field(j, "instrument");
+  auto inst_seq = json_u64_field(j, "instSeq");
+  auto open_interest = json_opt_u64(j, "openInterest");
+  if (!inst || !inst_seq || !open_interest) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "malformed fields in Mark"));
   }
-  if (const auto it = j.find("position"); it != j.end() && !it->is_null()) {
-    auto g = parse_greeks(*it);
-    if (!g) {
-      return std::unexpected(g.error());
-    }
-    out.position = std::move(*g);
-  }
-  out.raw = j;
-  return out;
-}
-
-Result<UnderlyingGreeks> parse_underlying_greeks(const nlohmann::json& j) {
-  if (!j.is_object()) {
-    return std::unexpected(
-        Error::make(ErrorCode::ParseError, "underlying greeks must be a json object"));
-  }
-  UnderlyingGreeks out;
-  out.underlying = json_string_or_empty(j, "underlying");
-  out.delta = json_string_or_empty(j, "delta");
-  out.gamma = json_string_or_empty(j, "gamma");
-  out.vega = json_string_or_empty(j, "vega");
-  out.theta = json_string_or_empty(j, "theta");
-  out.raw = j;
-  return out;
-}
-
-Result<PositionView> parse_position_view(const nlohmann::json& j) {
-  if (!j.is_object()) {
-    return std::unexpected(
-        Error::make(ErrorCode::ParseError, "position view must be a json object"));
-  }
-  auto instrument = json_u32_field(j, "instrument");
-  auto lots = json_i64_field(j, "lots");
-  auto basis = json_i128_field(j, "basis");
-  auto realised = json_i128_field(j, "realised");
-  auto fees = json_i128_field(j, "fees");
-  auto funding = json_i128_field(j, "funding");
-  auto upnl = json_opt_i128(j, "upnl");
-  auto im = json_opt_i128(j, "im");
-  auto mm = json_opt_i128(j, "mm");
-  auto pos_side = json_opt_position_side(j, "positionSide");
-  if (!instrument || !lots || !basis || !realised || !fees || !funding || !upnl || !im || !mm ||
-      !pos_side) {
-    return std::unexpected(Error::make(ErrorCode::ParseError, "malformed fields in PositionView"));
-  }
-  PositionView out;
-  out.position_id = json_string_or_empty(j, "positionId");
-  out.instrument = *instrument;
-  out.lots = *lots;
-  out.basis = *basis;
-  out.realised = *realised;
-  out.fees = *fees;
-  out.funding = *funding;
-  out.entry_price = json_opt_string(j, "entryPrice");
-  out.mark = json_opt_string(j, "mark");
-  out.upnl = *upnl;
-  out.im = *im;
-  out.mm = *mm;
+  Mark out{};
+  out.instrument = *inst;
+  out.inst_seq = *inst_seq;
+  out.value = json_string_or_empty(j, "value");
+  out.open_interest = *open_interest;
+  out.status = json_string_or_empty(j, "status");
   if (const auto it = j.find("greeks"); it != j.end() && !it->is_null()) {
-    auto g = parse_position_greeks(*it);
+    auto g = parse_mark_greeks(*it);
     if (!g) {
       return std::unexpected(g.error());
     }
     out.greeks = std::move(*g);
   }
   out.raw = j;
-  out.position_side = *pos_side;
   return out;
 }
 
@@ -741,6 +646,143 @@ std::string build_positions_query_string(const PositionsQuery& q) {
 }
 
 }  // namespace
+
+Result<CollateralTotals> parse_collateral_totals(const nlohmann::json& j) {
+  if (!j.is_object()) {
+    return std::unexpected(
+        Error::make(ErrorCode::ParseError, "collateral totals must be a json object"));
+  }
+  auto seq = json_u64_field(j, "seq");
+  auto t = json_u64_field(j, "t");
+  auto cash = json_i128_field(j, "cash");
+  auto xyz = json_i128_field(j, "xyz");
+  auto equity = json_i128_field(j, "equity");
+  auto collateral = json_i128_field(j, "collateral");
+  auto im = json_i128_field(j, "im");
+  auto mm = json_i128_field(j, "mm");
+  if (!seq || !t || !cash || !xyz || !equity || !collateral || !im || !mm) {
+    return std::unexpected(
+        Error::make(ErrorCode::ParseError, "malformed fields in CollateralTotals"));
+  }
+  CollateralTotals out{};
+  out.seq = *seq;
+  out.t = *t;
+  out.cash = *cash;
+  out.xyz = *xyz;
+  out.equity = *equity;
+  out.collateral = *collateral;
+  out.im = *im;
+  out.mm = *mm;
+  if (const auto it = j.find("closed"); it != j.end() && !it->is_null()) {
+    auto closed = parse_closed_totals(*it);
+    if (!closed) {
+      return std::unexpected(closed.error());
+    }
+    out.closed = *closed;
+  }
+  out.raw = j;
+  return out;
+}
+
+Result<MarkGreeks> parse_mark_greeks(const nlohmann::json& j) {
+  if (!j.is_object()) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "mark greeks must be a json object"));
+  }
+  MarkGreeks out{};
+  out.forward = json_string_or_empty(j, "forward");
+  out.iv = json_opt_string(j, "iv");
+  out.delta = json_string_or_empty(j, "delta");
+  out.gamma = json_string_or_empty(j, "gamma");
+  out.vega = json_string_or_empty(j, "vega");
+  out.theta = json_string_or_empty(j, "theta");
+  out.raw = j;
+  return out;
+}
+
+Result<PositionGreeks> parse_position_greeks(const nlohmann::json& j) {
+  if (!j.is_object()) {
+    return std::unexpected(
+        Error::make(ErrorCode::ParseError, "position greeks must be a json object"));
+  }
+  PositionGreeks out{};
+  out.forward = json_string_or_empty(j, "forward");
+  out.iv = json_opt_string(j, "iv");
+  if (const auto it = j.find("unit"); it != j.end() && !it->is_null()) {
+    auto g = parse_greeks(*it);
+    if (!g) {
+      return std::unexpected(g.error());
+    }
+    out.unit = std::move(*g);
+  }
+  if (const auto it = j.find("position"); it != j.end() && !it->is_null()) {
+    auto g = parse_greeks(*it);
+    if (!g) {
+      return std::unexpected(g.error());
+    }
+    out.position = std::move(*g);
+  }
+  out.raw = j;
+  return out;
+}
+
+Result<UnderlyingGreeks> parse_underlying_greeks(const nlohmann::json& j) {
+  if (!j.is_object()) {
+    return std::unexpected(
+        Error::make(ErrorCode::ParseError, "underlying greeks must be a json object"));
+  }
+  UnderlyingGreeks out{};
+  out.underlying = json_string_or_empty(j, "underlying");
+  out.delta = json_string_or_empty(j, "delta");
+  out.gamma = json_string_or_empty(j, "gamma");
+  out.vega = json_string_or_empty(j, "vega");
+  out.theta = json_string_or_empty(j, "theta");
+  out.raw = j;
+  return out;
+}
+
+Result<PositionView> parse_position_view(const nlohmann::json& j) {
+  if (!j.is_object()) {
+    return std::unexpected(
+        Error::make(ErrorCode::ParseError, "position view must be a json object"));
+  }
+  auto instrument = json_u32_field(j, "instrument");
+  auto lots = json_i64_field(j, "lots");
+  auto basis = json_i128_field(j, "basis");
+  auto realised = json_i128_field(j, "realised");
+  auto fees = json_i128_field(j, "fees");
+  auto funding = json_i128_field(j, "funding");
+  auto upnl = json_opt_i128(j, "upnl");
+  auto im = json_opt_i128(j, "im");
+  auto mm = json_opt_i128(j, "mm");
+  auto pos_side = json_opt_position_side(j, "positionSide");
+  if (!instrument || !lots || !basis || !realised || !fees || !funding || !upnl || !im || !mm ||
+      !pos_side) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "malformed fields in PositionView"));
+  }
+  PositionView out{};
+  out.position_id = json_string_or_empty(j, "positionId");
+  out.instrument = *instrument;
+  out.lots = *lots;
+  out.basis = *basis;
+  out.realised = *realised;
+  out.fees = *fees;
+  out.funding = *funding;
+  out.entry_price = json_opt_string(j, "entryPrice");
+  out.mark = json_opt_string(j, "mark");
+  out.upnl = *upnl;
+  out.im = *im;
+  out.mm = *mm;
+  if (const auto it = j.find("greeks"); it != j.end() && !it->is_null()) {
+    auto g = parse_position_greeks(*it);
+    if (!g) {
+      return std::unexpected(g.error());
+    }
+    out.greeks = std::move(*g);
+  }
+  out.raw = j;
+  out.position_side = *pos_side;
+  return out;
+}
 
 std::string url_encode(std::string_view input) {
   static constexpr char kHex[] = "0123456789ABCDEF";
@@ -974,7 +1016,7 @@ Result<HttpResponse> RestClient::perform_request(std::string_view method,
     req.push_back(':');
     req.append(std::to_string(port_));
   }
-  req.append("\r\nAccept: application/json\r\nUser-Agent: xynthex-cpp/0.9.1\r\nConnection: close\r\n");
+  req.append("\r\nAccept: application/json\r\nUser-Agent: xynthex-cpp/0.10.0\r\nConnection: close\r\n");
   if (require_auth) {
     req.append("Authorization: Bearer ");
     req.append(bearer_token_);
@@ -1094,10 +1136,20 @@ Result<StatusAnswer> RestClient::status() const {
   if (!j->is_object()) {
     return std::unexpected(Error::make(ErrorCode::ParseError, "status must be a json object"));
   }
-  StatusAnswer ans;
+  StatusAnswer ans{};
   ans.run_id = json_string_or_empty(*j, "runId");
   ans.phase = json_string_or_empty(*j, "phase");
   ans.sealed = json_bool_or_false(*j, "sealed");
+  if (const auto it = j->find("arbitrage"); it != j->end() && !it->is_null()) {
+    if (!it->is_object()) {
+      return std::unexpected(
+          Error::make(ErrorCode::ParseError, "arbitrage in status must be a json object"));
+    }
+    ArbitragePackages arb{};
+    arb.started = json_string_or_empty(*it, "started");
+    arb.executed = json_string_or_empty(*it, "executed");
+    ans.arbitrage = std::move(arb);
+  }
   ans.raw = std::move(*j);
   return ans;
 }
@@ -1243,7 +1295,37 @@ Result<InstrumentAnswer> RestClient::instrument(uint32_t id) const {
 
 Result<nlohmann::json> RestClient::reference() const { return get_json("/api/v1/reference", true); }
 
-Result<nlohmann::json> RestClient::marks() const { return get_json("/api/v1/marks", true); }
+Result<MarksAnswer> RestClient::marks(bool include_greeks) const {
+  const std::string_view path =
+      include_greeks ? "/api/v1/marks?includeGreeks=true" : "/api/v1/marks";
+  auto j = get_json(path, true);
+  if (!j) {
+    return std::unexpected(j.error());
+  }
+  if (!j->is_object()) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "marks must be a json object"));
+  }
+  auto feed_seq = json_u64_field(*j, "feedSeq");
+  auto release_t = json_u64_field(*j, "releaseT");
+  if (!feed_seq || !release_t) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "malformed sequence in marks"));
+  }
+  MarksAnswer ans{};
+  ans.feed_seq = *feed_seq;
+  ans.release_t = *release_t;
+  if (const auto it = j->find("marks"); it != j->end() && it->is_array()) {
+    ans.marks.reserve(it->size());
+    for (const auto& elem : *it) {
+      auto m = parse_mark(elem);
+      if (!m) {
+        return std::unexpected(m.error());
+      }
+      ans.marks.push_back(std::move(*m));
+    }
+  }
+  ans.raw = std::move(*j);
+  return ans;
+}
 
 Result<nlohmann::json> RestClient::funding(uint32_t id) const {
   return get_json("/api/v1/funding/" + std::to_string(id), true);

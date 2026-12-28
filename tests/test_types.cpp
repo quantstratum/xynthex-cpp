@@ -60,7 +60,7 @@ int main() {
 
   // Unified ReasonCodes 0..35
   {
-    CHECK(kXynthexServerVersion == "1.2.76");
+    CHECK(kXynthexServerVersion == "1.2.80");
     for (uint16_t i = 0; i <= 35U; ++i) {
       const auto rc = reason_code_from_u16(i);
       CHECK(rc.has_value());

@@ -1027,6 +1027,156 @@ int main() {
 
       ws.close();
     }
+
+    // 12. Issue #32 (v1.2.80): WS subscribe greeks flag + golden MarkGreeks & Collateral Greeks
+    {
+      auto mock = std::make_unique<MockStream>();
+      auto* raw = mock.get();
+
+      auto push_json = [&](std::string_view text) {
+        raw->push_rx(encode_ws_frame(
+            WsOpcode::Text,
+            std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(text.data()), text.size()),
+            false));
+      };
+
+      // Golden vector: mark_with_greeks (ws-market.json)
+      push_json(
+          R"({"feedSeq":"10","releaseT":"10000","type":"mark","instrument":42,"instSeq":"10","eventT":"8","value":"15.96","openInterest":"7","greeks":{"forward":"100","iv":"0.80000000001","delta":"0.579259709439","gamma":"0.009776067349","vega":"0.195521346988","theta":"-0.085707987721"}})");
+
+      // Golden vector: mark_with_intrinsic_greeks (ws-market.json)
+      push_json(
+          R"({"feedSeq":"10","releaseT":"10000","type":"mark","instrument":42,"instSeq":"10","eventT":"8","value":"0","openInterest":"7","greeks":{"forward":"100","delta":"0","gamma":"0","vega":"0","theta":"0"}})");
+
+      // Golden vector: mark without greeks (ws-market.json)
+      push_json(
+          R"({"feedSeq":"10","releaseT":"10000","type":"mark","instrument":42,"instSeq":"10","eventT":"8","value":"1500.123400"})");
+
+      // Golden vector: collateral_with_greeks (ws-orders.json)
+      push_json(
+          R"({"type":"collateral","seq":"130","t":"1806048000000000000","cash":"1000000","xyz":"0","equity":"1000500","collateral":"1000500","im":"0","mm":"0","positions":[{"positionId":"9","instrument":9,"lots":"30","basis":"45000000","entryPrice":"15","mark":"15.96","upnl":"2880000","realised":"0","fees":"3000","funding":"0","greeks":{"forward":"100","iv":"0.8","unit":{"delta":"0.579259709439","gamma":"0.009776067349","vega":"0.195521346988","theta":"-0.085707987721"},"position":{"delta":"1.737779128317","gamma":"0.029328202047","vega":"0.586564040964","theta":"-0.257123963163"}}}],"closed":{"realised":"0","fees":"0","funding":"0"},"greeks":[{"underlying":"XYZ","delta":"1.737779128317","gamma":"0.029328202047","vega":"0.586564040964","theta":"-0.257123963163"}]})");
+
+      // accountSnapshot carrying collateral with greeks
+      push_json(
+          R"({"type":"accountSnapshot","id":2,"seq":"130","t":"1806048000000000000","orders":[],"positions":[],"collateral":{"seq":"130","t":"1806048000000000000","cash":"1000000","xyz":"0","equity":"1000500","collateral":"1000500","im":"0","mm":"0","positions":[{"positionId":"9","instrument":9,"lots":"30","basis":"45000000","realised":"0","fees":"3000","funding":"0","greeks":{"forward":"100","iv":"0.8","unit":{"delta":"0.579259709439","gamma":"0.009776067349","vega":"0.195521346988","theta":"-0.085707987721"},"position":{"delta":"1.737779128317","gamma":"0.029328202047","vega":"0.586564040964","theta":"-0.257123963163"}}}],"greeks":[{"underlying":"XYZ","delta":"1.737779128317","gamma":"0.029328202047","vega":"0.586564040964","theta":"-0.257123963163"}]},"liquidation":null})");
+
+      auto ws = WsClient::from_stream(std::move(mock));
+
+      // Outbound subscribe frames: default/false MUST omit "greeks"; true emits "greeks": true
+      CHECK(ws.subscribe(2U, SubScope::Account).has_value());
+      CHECK(ws.subscribe(2U, SubScope::Account, true).has_value());
+      const std::array<uint32_t, 2> insts = {42U, 43U};
+      CHECK(ws.subscribe(3U, SubScope::Instruments, insts).has_value());
+      CHECK(ws.subscribe(4U, SubScope::Instruments, insts, true).has_value());
+      CHECK(ws.subscribe(5U, SubScope::All, false).has_value());
+      CHECK(ws.subscribe(6U, SubScope::All, true).has_value());
+
+      // Verify mark_with_greeks
+      auto m1 = ws.read_server_frame();
+      CHECK(m1.has_value() && m1->kind == WsServerFrameKind::Mark);
+      CHECK(m1->mark_greeks.has_value());
+      CHECK(m1->mark_greeks->forward == "100");
+      CHECK(m1->mark_greeks->iv.has_value() && *m1->mark_greeks->iv == "0.80000000001");
+      CHECK(m1->mark_greeks->delta == "0.579259709439");
+      CHECK(m1->mark_greeks->gamma == "0.009776067349");
+      CHECK(m1->mark_greeks->vega == "0.195521346988");
+      CHECK(m1->mark_greeks->theta == "-0.085707987721");
+
+      // Verify mark_with_intrinsic_greeks (no iv)
+      auto m2 = ws.read_server_frame();
+      CHECK(m2.has_value() && m2->kind == WsServerFrameKind::Mark);
+      CHECK(m2->mark_greeks.has_value());
+      CHECK(m2->mark_greeks->forward == "100");
+      CHECK(!m2->mark_greeks->iv.has_value());
+      CHECK(m2->mark_greeks->delta == "0" && m2->mark_greeks->gamma == "0" &&
+            m2->mark_greeks->vega == "0" && m2->mark_greeks->theta == "0");
+
+      // Verify mark without greeks
+      auto m3 = ws.read_server_frame();
+      CHECK(m3.has_value() && m3->kind == WsServerFrameKind::Mark);
+      CHECK(!m3->mark_greeks.has_value());
+
+      // Verify collateral_with_greeks
+      auto c1 = ws.read_server_frame();
+      CHECK(c1.has_value() && c1->kind == WsServerFrameKind::Collateral);
+      CHECK(c1->collateral.has_value());
+      CHECK(c1->collateral->totals.seq == 130ULL);
+      CHECK(c1->collateral->totals.cash == Int128::from_i64(1000000LL));
+      CHECK(c1->collateral->totals.equity == Int128::from_i64(1000500LL));
+      CHECK(c1->collateral->totals.closed.has_value());
+      CHECK(c1->collateral->positions.size() == 1U);
+      const auto& cp = c1->collateral->positions[0];
+      CHECK(cp.position_id == "9" && cp.instrument == 9U && cp.lots == 30LL);
+      CHECK(cp.greeks.has_value());
+      CHECK(cp.greeks->forward == "100" && cp.greeks->iv == "0.8");
+      CHECK(cp.greeks->unit.delta == "0.579259709439" &&
+            cp.greeks->unit.gamma == "0.009776067349" &&
+            cp.greeks->unit.vega == "0.195521346988" &&
+            cp.greeks->unit.theta == "-0.085707987721");
+      CHECK(cp.greeks->position.delta == "1.737779128317" &&
+            cp.greeks->position.gamma == "0.029328202047" &&
+            cp.greeks->position.vega == "0.586564040964" &&
+            cp.greeks->position.theta == "-0.257123963163");
+      CHECK(c1->collateral->greeks.size() == 1U);
+      CHECK(c1->collateral->greeks[0].underlying == "XYZ" &&
+            c1->collateral->greeks[0].delta == "1.737779128317" &&
+            c1->collateral->greeks[0].gamma == "0.029328202047" &&
+            c1->collateral->greeks[0].vega == "0.586564040964" &&
+            c1->collateral->greeks[0].theta == "-0.257123963163");
+
+      // Verify accountSnapshot.collateral with greeks
+      auto snap = ws.read_server_frame();
+      CHECK(snap.has_value() && snap->kind == WsServerFrameKind::AccountSnapshot);
+      CHECK(snap->collateral.has_value());
+      CHECK(snap->collateral->positions.size() == 1U &&
+            snap->collateral->positions[0].greeks.has_value() &&
+            snap->collateral->positions[0].greeks->position.delta == "1.737779128317");
+      CHECK(snap->collateral->greeks.size() == 1U &&
+            snap->collateral->greeks[0].underlying == "XYZ");
+
+      // Verify outbound subscribe frames match exact golden vectors
+      MockStream tx_reader;
+      tx_reader.push_rx(raw->tx_bytes());
+
+      auto out1 = read_ws_frame(tx_reader);
+      CHECK(out1.has_value());
+      auto j1 = nlohmann::json::parse(out1->payload);
+      CHECK(j1 == nlohmann::json({{"type", "subscribe"}, {"id", 2}, {"scope", "account"}}));
+      CHECK(!j1.contains("greeks"));
+
+      // Golden vector: subscribe_account_greeks (ws-orders.json)
+      auto out2 = read_ws_frame(tx_reader);
+      CHECK(out2.has_value());
+      auto j2 = nlohmann::json::parse(out2->payload);
+      CHECK(j2 == nlohmann::json(
+                      {{"type", "subscribe"}, {"id", 2}, {"scope", "account"}, {"greeks", true}}));
+
+      auto out3 = read_ws_frame(tx_reader);
+      CHECK(out3.has_value());
+      auto j3 = nlohmann::json::parse(out3->payload);
+      CHECK(j3["type"] == "subscribe" && j3["id"] == 3 && j3["scope"] == "instruments" &&
+            !j3.contains("greeks"));
+
+      auto out4 = read_ws_frame(tx_reader);
+      CHECK(out4.has_value());
+      auto j4 = nlohmann::json::parse(out4->payload);
+      CHECK(j4["type"] == "subscribe" && j4["id"] == 4 && j4["scope"] == "instruments" &&
+            j4["greeks"] == true && j4["instruments"].size() == 2U);
+
+      auto out5 = read_ws_frame(tx_reader);
+      CHECK(out5.has_value());
+      auto j5 = nlohmann::json::parse(out5->payload);
+      CHECK(j5 == nlohmann::json({{"type", "subscribe"}, {"id", 5}, {"scope", "all"}}));
+      CHECK(!j5.contains("greeks"));
+
+      auto out6 = read_ws_frame(tx_reader);
+      CHECK(out6.has_value());
+      auto j6 = nlohmann::json::parse(out6->payload);
+      CHECK(j6 ==
+            nlohmann::json({{"type", "subscribe"}, {"id", 6}, {"scope", "all"}, {"greeks", true}}));
+
+      ws.close();
+    }
   }
 
   return 0;

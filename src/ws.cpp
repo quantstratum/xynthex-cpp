@@ -177,6 +177,39 @@ std::string format_ws_close_error_message(const std::optional<WsCloseInfo>& info
          ")";
 }
 
+Result<WsCollateral> parse_ws_collateral(const nlohmann::json& j) {
+  if (!j.is_object()) {
+    return std::unexpected(Error::make(ErrorCode::ParseError, "collateral must be a json object"));
+  }
+  auto totals = parse_collateral_totals(j);
+  if (!totals) {
+    return std::unexpected(totals.error());
+  }
+  WsCollateral col{};
+  col.totals = std::move(*totals);
+  if (const auto it = j.find("positions"); it != j.end() && it->is_array()) {
+    col.positions.reserve(it->size());
+    for (const auto& elem : *it) {
+      auto pv = parse_position_view(elem);
+      if (!pv) {
+        return std::unexpected(pv.error());
+      }
+      col.positions.push_back(std::move(*pv));
+    }
+  }
+  if (const auto it = j.find("greeks"); it != j.end() && it->is_array()) {
+    col.greeks.reserve(it->size());
+    for (const auto& elem : *it) {
+      auto ug = parse_underlying_greeks(elem);
+      if (!ug) {
+        return std::unexpected(ug.error());
+      }
+      col.greeks.push_back(std::move(*ug));
+    }
+  }
+  return col;
+}
+
 Result<WsServerFrame> parse_ws_server_frame(std::string_view assembled) {
   try {
     nlohmann::json parsed = nlohmann::json::parse(assembled);
@@ -209,6 +242,29 @@ Result<WsServerFrame> parse_ws_server_frame(std::string_view assembled) {
       if (const auto it = parsed.find("reason"); it != parsed.end() && it->is_string()) {
         out.position_mode_reject_reason =
             parse_position_mode_reject_reason(it->get_ref<const std::string&>());
+      }
+    }
+    if (out.kind == WsServerFrameKind::Mark) {
+      if (const auto it = parsed.find("greeks"); it != parsed.end() && !it->is_null()) {
+        auto mg = parse_mark_greeks(*it);
+        if (!mg) {
+          return std::unexpected(mg.error());
+        }
+        out.mark_greeks = std::move(*mg);
+      }
+    } else if (out.kind == WsServerFrameKind::Collateral) {
+      auto col = parse_ws_collateral(parsed);
+      if (!col) {
+        return std::unexpected(col.error());
+      }
+      out.collateral = std::move(*col);
+    } else if (out.kind == WsServerFrameKind::AccountSnapshot) {
+      if (const auto it = parsed.find("collateral"); it != parsed.end() && !it->is_null()) {
+        auto col = parse_ws_collateral(*it);
+        if (!col) {
+          return std::unexpected(col.error());
+        }
+        out.collateral = std::move(*col);
       }
     }
     out.payload = std::move(parsed);
@@ -875,7 +931,7 @@ Result<WsServerFrame> WsClient::hello(std::string_view token) {
 }
 
 Result<void> WsClient::subscribe(uint32_t id, SubScope scope,
-                                 std::span<const uint32_t> instruments) {
+                                 std::span<const uint32_t> instruments, bool greeks) {
   nlohmann::json req = {
       {"type", "subscribe"},
       {"id", id},
@@ -884,7 +940,14 @@ Result<void> WsClient::subscribe(uint32_t id, SubScope scope,
   if (scope == SubScope::Instruments) {
     req["instruments"] = std::vector<uint32_t>(instruments.begin(), instruments.end());
   }
+  if (greeks) {
+    req["greeks"] = true;
+  }
   return send_json(req);
+}
+
+Result<void> WsClient::subscribe(uint32_t id, SubScope scope, bool greeks) {
+  return subscribe(id, scope, {}, greeks);
 }
 
 Result<void> WsClient::unsubscribe(uint32_t id, SubScope scope,
