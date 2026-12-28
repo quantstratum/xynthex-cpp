@@ -45,12 +45,19 @@ struct AuthConfig {
   nlohmann::json raw;
 };
 
+/// Arbitrage package counts reported by `GET /api/v1/status` (v1.2.80).
+struct ArbitragePackages {
+  std::string started{};
+  std::string executed{};
+};
+
 /// Response from `GET /api/v1/status`.
 struct StatusAnswer {
-  std::string run_id;
-  std::string phase;
+  std::string run_id{};
+  std::string phase{};
   bool sealed{false};
-  nlohmann::json raw;
+  std::optional<ArbitragePackages> arbitrage{};
+  nlohmann::json raw{};
 };
 
 /// Response from `GET /api/v1/run`.
@@ -255,29 +262,59 @@ struct SettledRow {
 
 /// First- and second-order option sensitivities (v1.2.1).
 struct Greeks {
-  std::string delta;
-  std::string gamma;
-  std::string vega;
-  std::string theta;
+  std::string delta{};
+  std::string gamma{};
+  std::string vega{};
+  std::string theta{};
+};
+
+/// An option's Greeks per unit of the underlying at its mark (v1.2.80).
+struct MarkGreeks {
+  std::string forward{};
+  std::optional<std::string> iv{};
+  std::string delta{};
+  std::string gamma{};
+  std::string vega{};
+  std::string theta{};
+  nlohmann::json raw{};
+};
+
+/// An instrument's last mark returned by `GET /api/v1/marks` (v1.2.80).
+struct Mark {
+  uint32_t instrument{0};
+  uint64_t inst_seq{0};
+  std::string value{};
+  std::optional<uint64_t> open_interest{};
+  std::string status{};
+  std::optional<MarkGreeks> greeks{};
+  nlohmann::json raw{};
+};
+
+/// Response from `GET /api/v1/marks` (v1.2.80).
+struct MarksAnswer {
+  std::vector<Mark> marks{};
+  uint64_t feed_seq{0};
+  uint64_t release_t{0};
+  nlohmann::json raw{};
 };
 
 /// Per-position option Greeks (v1.2.1).
 struct PositionGreeks {
-  std::string forward;
-  std::optional<std::string> iv;
-  Greeks unit;
-  Greeks position;
-  nlohmann::json raw;
+  std::string forward{};
+  std::optional<std::string> iv{};
+  Greeks unit{};
+  Greeks position{};
+  nlohmann::json raw{};
 };
 
 /// Aggregated portfolio Greeks per underlying (v1.2.1).
 struct UnderlyingGreeks {
-  std::string underlying;
-  std::string delta;
-  std::string gamma;
-  std::string vega;
-  std::string theta;
-  nlohmann::json raw;
+  std::string underlying{};
+  std::string delta{};
+  std::string gamma{};
+  std::string vega{};
+  std::string theta{};
+  nlohmann::json raw{};
 };
 
 /// Open position view returned by `/api/v1/positions` and `/api/v1/positions/{positionId}` (v1.2.1).
@@ -402,6 +439,21 @@ struct PlaceTriggerBody {
   std::optional<PositionSide> position_side{};
 };
 
+/// Decode a `MarkGreeks` object from REST or WebSocket JSON (v1.2.80).
+[[nodiscard]] Result<MarkGreeks> parse_mark_greeks(const nlohmann::json& j);
+
+/// Decode a `PositionGreeks` object from REST or WebSocket JSON.
+[[nodiscard]] Result<PositionGreeks> parse_position_greeks(const nlohmann::json& j);
+
+/// Decode an `UnderlyingGreeks` object from REST or WebSocket JSON.
+[[nodiscard]] Result<UnderlyingGreeks> parse_underlying_greeks(const nlohmann::json& j);
+
+/// Decode a `PositionView` object from REST or WebSocket JSON.
+[[nodiscard]] Result<PositionView> parse_position_view(const nlohmann::json& j);
+
+/// Decode a `CollateralTotals` object from REST or WebSocket JSON.
+[[nodiscard]] Result<CollateralTotals> parse_collateral_totals(const nlohmann::json& j);
+
 /// URL-encode a query parameter or path segment (RFC 3986 unreserved characters).
 [[nodiscard]] std::string url_encode(std::string_view input);
 
@@ -445,7 +497,7 @@ class RestClient {
       std::optional<std::string_view> status_filter = std::nullopt) const;
   [[nodiscard]] Result<InstrumentAnswer> instrument(uint32_t id) const;
   [[nodiscard]] Result<nlohmann::json> reference() const;
-  [[nodiscard]] Result<nlohmann::json> marks() const;
+  [[nodiscard]] Result<MarksAnswer> marks(bool include_greeks = false) const;
   [[nodiscard]] Result<nlohmann::json> funding(uint32_t id) const;
   [[nodiscard]] Result<BookAnswer> book(uint32_t id) const;
   [[nodiscard]] Result<nlohmann::json> trades(uint32_t id,

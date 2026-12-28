@@ -333,7 +333,7 @@ int main() {
     CHECK(last_req.find("DELETE /api/v1/session HTTP/1.1\r\n") == 0U);
 
     // 7. v1.2.1 endpoints: account, positions, position, fills(..., adl), Error param/detail, User-Agent
-    CHECK(last_req.find("User-Agent: xynthex-cpp/0.9.1\r\n") != std::string::npos);
+    CHECK(last_req.find("User-Agent: xynthex-cpp/0.10.0\r\n") != std::string::npos);
 
     // GET /api/v1/fills with adl=true
     next_status = "200 OK";
@@ -846,6 +846,70 @@ int main() {
     auto ords = client.orders();
     CHECK(ords.has_value() && ords->orders.size() == 1U &&
           ords->orders[0].position_side == PositionSide::Long);
+
+    // 12. Issue #32 (v1.2.80): GET /api/v1/marks (default & includeGreeks=true) and status.arbitrage
+    // 12a. GET /api/v1/marks without includeGreeks omits query string
+    const std::string marks_plain_body =
+        R"({"marks":[{"instrument":1,"instSeq":"10","value":"1500.123400","openInterest":null,"status":"Active"}],"feedSeq":"50","releaseT":"10000"})";
+    next_resp = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(marks_plain_body.size()) +
+                "\r\n\r\n" + marks_plain_body;
+    auto marks_plain = client.marks();
+    CHECK(marks_plain.has_value());
+    CHECK(last_req.starts_with("GET /api/v1/marks HTTP/1.1\r\n"));
+    CHECK(marks_plain->feed_seq == 50ULL && marks_plain->release_t == 10000ULL);
+    CHECK(marks_plain->marks.size() == 1U);
+    CHECK(marks_plain->marks[0].instrument == 1U && marks_plain->marks[0].inst_seq == 10ULL &&
+          marks_plain->marks[0].value == "1500.123400" &&
+          !marks_plain->marks[0].open_interest.has_value() &&
+          marks_plain->marks[0].status == "Active" &&
+          !marks_plain->marks[0].greeks.has_value());
+
+    // 12b. GET /api/v1/marks?includeGreeks=true decodes option Greeks, intrinsic Greeks, and linear
+    const std::string marks_greeks_body =
+        R"({"marks":[)"
+        R"({"instrument":42,"instSeq":"10","value":"15.96","openInterest":"7","status":"Active",)"
+        R"("greeks":{"forward":"100","iv":"0.80000000001","delta":"0.579259709439","gamma":"0.009776067349","vega":"0.195521346988","theta":"-0.085707987721"}},)"
+        R"({"instrument":43,"instSeq":"11","value":"0","openInterest":"3","status":"Active",)"
+        R"("greeks":{"forward":"100","delta":"0","gamma":"0","vega":"0","theta":"0"}},)"
+        R"({"instrument":2,"instSeq":"12","value":"100.50","openInterest":"25","status":"Active"})"
+        R"(],"feedSeq":"51","releaseT":"20000"})";
+    next_resp = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(marks_greeks_body.size()) +
+                "\r\n\r\n" + marks_greeks_body;
+    auto marks_g = client.marks(true);
+    CHECK(marks_g.has_value());
+    CHECK(last_req.starts_with("GET /api/v1/marks?includeGreeks=true HTTP/1.1\r\n"));
+    CHECK(marks_g->feed_seq == 51ULL && marks_g->release_t == 20000ULL);
+    CHECK(marks_g->marks.size() == 3U);
+    CHECK(marks_g->marks[0].instrument == 42U && marks_g->marks[0].open_interest == 7ULL &&
+          marks_g->marks[0].greeks.has_value());
+    CHECK(marks_g->marks[0].greeks->forward == "100" &&
+          marks_g->marks[0].greeks->iv == "0.80000000001" &&
+          marks_g->marks[0].greeks->delta == "0.579259709439" &&
+          marks_g->marks[0].greeks->gamma == "0.009776067349" &&
+          marks_g->marks[0].greeks->vega == "0.195521346988" &&
+          marks_g->marks[0].greeks->theta == "-0.085707987721");
+    CHECK(marks_g->marks[1].instrument == 43U && marks_g->marks[1].greeks.has_value() &&
+          marks_g->marks[1].greeks->forward == "100" &&
+          !marks_g->marks[1].greeks->iv.has_value() &&
+          marks_g->marks[1].greeks->delta == "0");
+    CHECK(marks_g->marks[2].instrument == 2U && !marks_g->marks[2].greeks.has_value());
+
+    // 12c. GET /api/v1/status with and without arbitrage
+    const std::string status_arb_body =
+        R"({"runId":"r-80","phase":"live","sealed":false,"arbitrage":{"started":"14","executed":"11"}})";
+    next_resp = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(status_arb_body.size()) +
+                "\r\n\r\n" + status_arb_body;
+    auto st_arb = client.status();
+    CHECK(st_arb.has_value());
+    CHECK(st_arb->run_id == "r-80" && st_arb->phase == "live" && !st_arb->sealed);
+    CHECK(st_arb->arbitrage.has_value());
+    CHECK(st_arb->arbitrage->started == "14" && st_arb->arbitrage->executed == "11");
+
+    const std::string status_no_arb_body = R"({"runId":"r-80","phase":"live","sealed":true})";
+    next_resp = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(status_no_arb_body.size()) +
+                "\r\n\r\n" + status_no_arb_body;
+    auto st_no_arb = client.status();
+    CHECK(st_no_arb.has_value() && st_no_arb->sealed && !st_no_arb->arbitrage.has_value());
   }
 
   return 0;

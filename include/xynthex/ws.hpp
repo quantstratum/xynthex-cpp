@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "xynthex/rest.hpp"
 #include "xynthex/tls.hpp"
 #include "xynthex/types.hpp"
 
@@ -164,15 +165,23 @@ enum class WsServerFrameKind : uint8_t {
 
 [[nodiscard]] WsServerFrameKind ws_server_frame_kind(std::string_view type_name) noexcept;
 
+/// Decoded `collateral` frame (and `accountSnapshot.collateral`) with optional
+/// per-position and portfolio-level Greeks (Xynthex 1.2.80+).
+struct WsCollateral {
+  CollateralTotals totals{};
+  std::vector<PositionView> positions{};
+  std::vector<UnderlyingGreeks> greeks{};
+};
+
 /// Decoded Xynthex WebSocket server message.
 struct WsServerFrame {
   WsServerFrameKind kind{WsServerFrameKind::Unknown};
-  std::string type;
-  nlohmann::json payload;
+  std::string type{};
+  nlohmann::json payload{};
   /// Optional request identifier echoed on server error frames (Xynthex 1.2.62+).
-  std::optional<std::string> req_id;
+  std::optional<std::string> req_id{};
   /// Optional client order identifier echoed on server error frames (Xynthex 1.2.62+).
-  std::optional<std::string> cl_ord_id;
+  std::optional<std::string> cl_ord_id{};
   /// Optional position mode carried on `accountSnapshot` (`positionMode`) and
   /// `positionModeChanged` (`mode`) frames (Xynthex 1.2.76+).
   std::optional<PositionMode> position_mode{};
@@ -181,6 +190,13 @@ struct WsServerFrame {
   std::optional<PositionSide> position_side{};
   /// Optional reject reason carried on `positionModeRejected` frames (Xynthex 1.2.76+).
   std::optional<PositionModeRejectReason> position_mode_reject_reason{};
+  /// Optional option Greeks carried on `mark` frames when subscribed with `greeks: true`
+  /// (Xynthex 1.2.80+).
+  std::optional<MarkGreeks> mark_greeks{};
+  /// Optional decoded collateral snapshot carried on `collateral` and `accountSnapshot`
+  /// frames, including per-position and portfolio-level Greeks when subscribed with
+  /// `greeks: true` (Xynthex 1.2.80+).
+  std::optional<WsCollateral> collateral{};
 };
 
 /// Default maximum number of unread server frames buffered by the background reader.
@@ -221,7 +237,9 @@ class WsClient {
   [[nodiscard]] Result<WsServerFrame> hello(std::string_view token);
 
   [[nodiscard]] Result<void> subscribe(uint32_t id, SubScope scope,
-                                       std::span<const uint32_t> instruments = {});
+                                       std::span<const uint32_t> instruments = {},
+                                       bool greeks = false);
+  [[nodiscard]] Result<void> subscribe(uint32_t id, SubScope scope, bool greeks);
   [[nodiscard]] Result<void> unsubscribe(uint32_t id, SubScope scope,
                                          std::span<const uint32_t> instruments = {});
   [[nodiscard]] Result<void> open_session(
