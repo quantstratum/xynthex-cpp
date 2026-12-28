@@ -62,8 +62,8 @@ flowchart LR
     App --> Rest["RestClient\n(HTTP/1.1 + TLS)"]
     App --> Ws["WsClient\n(RFC 6455 WSS + JSON)"]
     App --> Fix["FixClient\n(FIX 4.4 SOH + TLS)"]
-    App --> SbeOe["SbeOeClient\n(SOFH + FIXP 2748 v0\n+ SBE 22617 v4)"]
-    App --> SbeMd["SbeMdClient\n(4B LE + SBE 22617 v4)"]
+    App --> SbeOe["SbeOeClient\n(SOFH + FIXP 2748 v0\n+ SBE 22617 v5)"]
+    App --> SbeMd["SbeMdClient\n(4B LE + SBE 22617 v5)"]
 
     Auth --> Tls["TlsStream / ByteStream\n(RAII OpenSSL 3)"]
     Rest --> Tls
@@ -102,8 +102,8 @@ A live public Xynthex venue is hosted at **[https://xynthex.quantstratum.com](ht
 | **REST API** | `https://xynthex.quantstratum.com/api/v1/*` | HTTP/1.1 over TLS (`Content-Length` / chunked) | `Authorization: Bearer <api_key>` | HTTP response |
 | **WebSocket** | `wss://xynthex.quantstratum.com/ws` | RFC 6455 WSS, UTF-8 JSON frames | `hello.token = <api_key>` within 5s | 64 KiB client / 4 MiB server default |
 | **FIX 4.4 Order Entry** | `xynthex.quantstratum.com:9878` | FIX 4.4 SOH (`0x01`) over TLS | `SenderCompID=ACC<id>`, `Username(553)`, `Password(554)=<api_key>` | FIX `BodyLength(9)` |
-| **SBE Order Entry (FIXP)** | `xynthex.quantstratum.com:9879` | 6-byte SOFH (`0xEB50`) + FIXP `2748` v0 + SBE `22617` v4 | `Credentials (100)` in `Negotiate` and `Establish` | 4,096 bytes (`kSbeOeMaxFrameBytes`) |
-| **SBE Market Data** | `xynthex.quantstratum.com:9880` | 4-byte LE length prefix + SBE `22617` v4 | `MdLogon (1)` with `<api_key>` within 5s | 65,536 bytes (`kSbeMdMaxFrameBytes`) |
+| **SBE Order Entry (FIXP)** | `xynthex.quantstratum.com:9879` | 6-byte SOFH (`0xEB50`) + FIXP `2748` v0 + SBE `22617` v5 | `Credentials (100)` in `Negotiate` and `Establish` | 4,096 bytes (`kSbeOeMaxFrameBytes`) |
+| **SBE Market Data** | `xynthex.quantstratum.com:9880` | 4-byte LE length prefix + SBE `22617` v5 | `MdLogon (1)` with `<api_key>` within 5s | 65,536 bytes (`kSbeMdMaxFrameBytes`) |
 
 ## Exact Units & Wire Numeric Model
 
@@ -202,14 +202,14 @@ sudo apt-get install -y build-essential cmake ninja-build libssl-dev nlohmann-js
 brew install cmake ninja openssl@3 nlohmann-json
 ```
 
-### Option 1: CMake `FetchContent` (Recommended, pinned to `v0.9.0`)
+### Option 1: CMake `FetchContent` (Recommended, pinned to `v0.9.1`)
 
 ```cmake
 include(FetchContent)
 FetchContent_Declare(
   xynthex_cpp
   GIT_REPOSITORY https://github.com/quantstratum/xynthex-cpp.git
-  GIT_TAG v0.9.0
+  GIT_TAG v0.9.1
   GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(xynthex_cpp)
@@ -221,7 +221,7 @@ target_link_libraries(my_strategy PRIVATE xynthex::xynthex)
 
 ```sh
 git submodule add https://github.com/quantstratum/xynthex-cpp.git third_party/xynthex-cpp
-git -C third_party/xynthex-cpp checkout v0.9.0
+git -C third_party/xynthex-cpp checkout v0.9.1
 ```
 
 Then in your `CMakeLists.txt`:
@@ -524,7 +524,7 @@ xynthex-cpp/
 │   ├── ws.hpp                # RFC 6455 WebSocket + Xynthex JSON client
 │   ├── trading.hpp           # Composite trading actions (REST + WS) & pure planners
 │   ├── fix.hpp               # FIX 4.4 codec, session, and typed report decoders
-│   ├── sbe.hpp               # SOFH/4B-LE framing, FIXP 2748 v0, SBE 22617 v4 clients
+│   ├── sbe.hpp               # SOFH/4B-LE framing, FIXP 2748 v0, SBE 22617 v5 clients
 │   └── xynthex.hpp           # Umbrella header
 ├── src/                      # Static library implementation (types, tls, rest, auth, ws, trading, fix, sbe)
 ├── tests/                    # CTest unit test suite (mock streams + all five protocols)
