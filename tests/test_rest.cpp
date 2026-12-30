@@ -335,7 +335,7 @@ int main() {
     CHECK(last_req.find("DELETE /api/v1/session HTTP/1.1\r\n") == 0U);
 
     // 7. v1.2.1 endpoints: account, positions, position, fills(..., adl), Error param/detail, User-Agent
-    CHECK(last_req.find("User-Agent: xynthex-cpp/0.11.1\r\n") != std::string::npos);
+    CHECK(last_req.find("User-Agent: xynthex-cpp/0.11.2\r\n") != std::string::npos);
 
     // GET /api/v1/fills with adl=true
     next_status = "200 OK";
@@ -1250,6 +1250,216 @@ int main() {
       CHECK(res.error().code == ErrorCode::HttpError);
       CHECK(res.error().detail_code == 400U);
       CHECK(!res.error().retry_after.has_value());
+    }
+
+    server.join();
+    (void)::close(listen_fd);
+  }
+
+  // 15. Issue #38: REST 502 without reason preserves JSON "error" or plain-text body
+  {
+    class LoopbackTcpStream final : public ByteStream {
+     public:
+      explicit LoopbackTcpStream(int fd) : fd_(fd) {}
+      ~LoopbackTcpStream() override { close(); }
+
+      Result<void> read_exact(std::span<uint8_t> buf) override {
+        size_t off = 0;
+        while (off < buf.size()) {
+          auto n = read_some(buf.subspan(off));
+          if (!n) {
+            return std::unexpected(n.error());
+          }
+          if (*n == 0U) {
+            return std::unexpected(
+                Error::make(ErrorCode::ConnectionClosed, "eof on loopback tcp stream"));
+          }
+          off += *n;
+        }
+        return {};
+      }
+
+      Result<size_t> read_some(std::span<uint8_t> buf) override {
+        if (fd_ < 0) {
+          return std::unexpected(Error::make(ErrorCode::ConnectionClosed, "socket closed"));
+        }
+        for (;;) {
+          const ssize_t n = ::recv(fd_, buf.data(), buf.size(), 0);
+          if (n < 0) {
+            if (errno == EINTR) {
+              continue;
+            }
+            return std::unexpected(Error::make(ErrorCode::IoError, "recv failed"));
+          }
+          return static_cast<size_t>(n);
+        }
+      }
+
+      Result<void> write_all(std::span<const uint8_t> buf) override {
+        if (fd_ < 0) {
+          return std::unexpected(Error::make(ErrorCode::ConnectionClosed, "socket closed"));
+        }
+        size_t off = 0;
+        while (off < buf.size()) {
+          const ssize_t n = ::send(fd_, buf.data() + off, buf.size() - off, 0);
+          if (n < 0) {
+            if (errno == EINTR) {
+              continue;
+            }
+            return std::unexpected(Error::make(ErrorCode::IoError, "send failed"));
+          }
+          off += static_cast<size_t>(n);
+        }
+        return {};
+      }
+
+      void close() noexcept override {
+        if (fd_ >= 0) {
+          (void)::close(fd_);
+          fd_ = -1;
+        }
+      }
+
+     private:
+      int fd_{-1};
+    };
+
+    auto make_http_resp = [](uint16_t status, std::string_view status_text,
+                             std::string_view content_type, std::string_view body) {
+      return "HTTP/1.1 " + std::to_string(status) + " " + std::string(status_text) +
+             "\r\nContent-Type: " + std::string(content_type) +
+             "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + std::string(body);
+    };
+
+    const std::string long_plain(600U, 'x');
+    const std::vector<std::string> responses = {
+        // 15a: 502 with JSON {"error":"gateway unavailable"}
+        make_http_resp(502, "Bad Gateway", "application/json",
+                       R"({"error":"gateway unavailable"})"),
+        // 15b: 502 with plain-text body
+        make_http_resp(502, "Bad Gateway", "text/plain", "  upstream gateway is restarting\r\n"),
+        // 15c: 502 with overly long plain-text body (bounded to 512 chars)
+        make_http_resp(502, "Bad Gateway", "text/plain", long_plain),
+        // 15d: 401 with reason -> unchanged behavior
+        make_http_resp(401, "Unauthorized", "application/json",
+                       R"({"reason":"NotAuthorized:expired"})"),
+        // 15e: 422 with reason + reports[0].text -> unchanged behavior
+        make_http_resp(
+            422, "Unprocessable Entity", "application/json",
+            R"({"outcome":"rejected","reason":"BookRefused","reports":[{"type":"orderRejected","reason":"BookRefused","subCode":13,"text":"InsufficientLiquidity"}]})"),
+    };
+
+    const int listen_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(listen_fd >= 0);
+    const int reuse = 1;
+    (void)::setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    CHECK(::bind(listen_fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+    CHECK(::listen(listen_fd, 16) == 0);
+    socklen_t addr_len = sizeof(addr);
+    CHECK(::getsockname(listen_fd, reinterpret_cast<sockaddr*>(&addr), &addr_len) == 0);
+    const uint16_t port = ntohs(addr.sin_port);
+
+    std::thread server([&]() {
+      for (const auto& resp : responses) {
+        const int cfd = ::accept(listen_fd, nullptr, nullptr);
+        if (cfd < 0) {
+          return;
+        }
+        std::string req;
+        std::array<char, 1024> buf{};
+        while (req.find("\r\n\r\n") == std::string::npos) {
+          const ssize_t n = ::recv(cfd, buf.data(), buf.size(), 0);
+          if (n <= 0) {
+            break;
+          }
+          req.append(buf.data(), static_cast<size_t>(n));
+        }
+        size_t sent = 0U;
+        while (sent < resp.size()) {
+          const ssize_t n = ::send(cfd, resp.data() + sent, resp.size() - sent, 0);
+          if (n <= 0) {
+            break;
+          }
+          sent += static_cast<size_t>(n);
+        }
+        (void)::shutdown(cfd, SHUT_WR);
+        (void)::close(cfd);
+      }
+    });
+
+    auto client = RestClient::with_stream_factory(
+        "127.0.0.1", port, "tok_502_body",
+        [port]() -> Result<std::unique_ptr<ByteStream>> {
+          const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+          if (fd < 0) {
+            return std::unexpected(Error::make(ErrorCode::IoError, "socket failed"));
+          }
+          sockaddr_in dst{};
+          dst.sin_family = AF_INET;
+          dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+          dst.sin_port = htons(port);
+          if (::connect(fd, reinterpret_cast<sockaddr*>(&dst), sizeof(dst)) != 0) {
+            (void)::close(fd);
+            return std::unexpected(Error::make(ErrorCode::IoError, "connect failed"));
+          }
+          return std::make_unique<LoopbackTcpStream>(fd);
+        });
+
+    // 15a: 502 with {"error":"gateway unavailable"}
+    {
+      auto res = client.run();
+      CHECK(!res.has_value());
+      CHECK(res.error().code == ErrorCode::HttpError);
+      CHECK(res.error().detail_code == 502U);
+      CHECK(res.error().message == "http status 502: gateway unavailable");
+      CHECK(res.error().message.find("gateway unavailable") != std::string::npos);
+      CHECK(res.error().text == "gateway unavailable");
+    }
+
+    // 15b: 502 with plain-text body
+    {
+      auto res = client.run();
+      CHECK(!res.has_value());
+      CHECK(res.error().code == ErrorCode::HttpError);
+      CHECK(res.error().detail_code == 502U);
+      CHECK(res.error().message == "http status 502: upstream gateway is restarting");
+      CHECK(res.error().message.find("upstream gateway is restarting") != std::string::npos);
+      CHECK(res.error().text == "upstream gateway is restarting");
+    }
+
+    // 15c: 502 with long plain-text body bounded to 512 chars
+    {
+      auto res = client.run();
+      CHECK(!res.has_value());
+      CHECK(res.error().code == ErrorCode::HttpError);
+      CHECK(res.error().detail_code == 502U);
+      CHECK(res.error().text.has_value() && res.error().text->size() == 512U);
+      CHECK(res.error().message == "http status 502: " + std::string(512U, 'x'));
+    }
+
+    // 15d: 401 with reason -> unchanged behavior
+    {
+      auto res = client.run();
+      CHECK(!res.has_value());
+      CHECK(res.error().code == ErrorCode::HttpError);
+      CHECK(res.error().detail_code == 401U);
+      CHECK(res.error().message == "NotAuthorized:expired");
+      CHECK(!res.error().text.has_value());
+    }
+
+    // 15e: 422 with reason + reports[0].text -> unchanged behavior
+    {
+      auto res = client.run();
+      CHECK(!res.has_value());
+      CHECK(res.error().code == ErrorCode::HttpError);
+      CHECK(res.error().detail_code == 422U);
+      CHECK(res.error().message == "BookRefused (InsufficientLiquidity)");
+      CHECK(res.error().text == "InsufficientLiquidity");
+      CHECK(res.error().sub_code == 13U);
     }
 
     server.join();
