@@ -273,14 +273,14 @@ sudo apt-get install -y build-essential cmake ninja-build libssl-dev nlohmann-js
 brew install cmake ninja openssl@3 nlohmann-json
 ```
 
-### Option 1: CMake `FetchContent` (Recommended, pinned to `v0.11.0`)
+### Option 1: CMake `FetchContent` (Recommended, pinned to `v0.11.1`)
 
 ```cmake
 include(FetchContent)
 FetchContent_Declare(
   xynthex_cpp
   GIT_REPOSITORY https://github.com/quantstratum/xynthex-cpp.git
-  GIT_TAG v0.11.0
+  GIT_TAG v0.11.1
   GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(xynthex_cpp)
@@ -292,7 +292,7 @@ target_link_libraries(my_strategy PRIVATE xynthex::xynthex)
 
 ```sh
 git submodule add https://github.com/quantstratum/xynthex-cpp.git third_party/xynthex-cpp
-git -C third_party/xynthex-cpp checkout v0.11.0
+git -C third_party/xynthex-cpp checkout v0.11.1
 ```
 
 Then in your `CMakeLists.txt`:
@@ -346,6 +346,8 @@ int main() {
 ```
 
 ### 1. REST API (`RestClient`)
+
+On HTTP `429 Too Many Requests` responses (both read and order write routes), `RestClient` parses whole non-negative integer `Retry-After` seconds into `Error::retry_after` (`std::optional<uint64_t>`). `Error::retry_after` is `std::nullopt` when the header is absent, not a whole non-negative integer (for example an HTTP-date, float, negative, or non-numeric value), or when the HTTP status is anything other than `429`.
 
 ```cpp
 #include <xynthex/xynthex.hpp>

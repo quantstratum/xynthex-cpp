@@ -15,9 +15,11 @@
 
 #include "test_assert.hpp"
 #include <array>
+#include <cerrno>
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 using namespace xynthex;
 using xynthex::test::MockStream;
@@ -333,7 +335,7 @@ int main() {
     CHECK(last_req.find("DELETE /api/v1/session HTTP/1.1\r\n") == 0U);
 
     // 7. v1.2.1 endpoints: account, positions, position, fills(..., adl), Error param/detail, User-Agent
-    CHECK(last_req.find("User-Agent: xynthex-cpp/0.11.0\r\n") != std::string::npos);
+    CHECK(last_req.find("User-Agent: xynthex-cpp/0.11.1\r\n") != std::string::npos);
 
     // GET /api/v1/fills with adl=true
     next_status = "200 OK";
@@ -991,6 +993,267 @@ int main() {
     CHECK((bk_l3->bids[0].orders[1] == LevelOrder{102ULL, 2ULL}));
     CHECK(bk_l3->asks.size() == 1U && bk_l3->asks[0].orders.size() == 1U);
     CHECK((bk_l3->asks[0].orders[0] == LevelOrder{201ULL, 4ULL}));
+  }
+
+  // 14. Issue #36: REST 429 preserves whole-second Retry-After over loopback HTTP server
+  {
+    class LoopbackTcpStream final : public ByteStream {
+     public:
+      explicit LoopbackTcpStream(int fd) : fd_(fd) {}
+      ~LoopbackTcpStream() override { close(); }
+
+      Result<void> read_exact(std::span<uint8_t> buf) override {
+        size_t off = 0;
+        while (off < buf.size()) {
+          auto n = read_some(buf.subspan(off));
+          if (!n) {
+            return std::unexpected(n.error());
+          }
+          if (*n == 0U) {
+            return std::unexpected(
+                Error::make(ErrorCode::ConnectionClosed, "eof on loopback tcp stream"));
+          }
+          off += *n;
+        }
+        return {};
+      }
+
+      Result<size_t> read_some(std::span<uint8_t> buf) override {
+        if (fd_ < 0) {
+          return std::unexpected(Error::make(ErrorCode::ConnectionClosed, "socket closed"));
+        }
+        for (;;) {
+          const ssize_t n = ::recv(fd_, buf.data(), buf.size(), 0);
+          if (n < 0) {
+            if (errno == EINTR) {
+              continue;
+            }
+            return std::unexpected(Error::make(ErrorCode::IoError, "recv failed"));
+          }
+          return static_cast<size_t>(n);
+        }
+      }
+
+      Result<void> write_all(std::span<const uint8_t> buf) override {
+        if (fd_ < 0) {
+          return std::unexpected(Error::make(ErrorCode::ConnectionClosed, "socket closed"));
+        }
+        size_t off = 0;
+        while (off < buf.size()) {
+          const ssize_t n = ::send(fd_, buf.data() + off, buf.size() - off, 0);
+          if (n < 0) {
+            if (errno == EINTR) {
+              continue;
+            }
+            return std::unexpected(Error::make(ErrorCode::IoError, "send failed"));
+          }
+          off += static_cast<size_t>(n);
+        }
+        return {};
+      }
+
+      void close() noexcept override {
+        if (fd_ >= 0) {
+          (void)::close(fd_);
+          fd_ = -1;
+        }
+      }
+
+     private:
+      int fd_{-1};
+    };
+
+    auto make_http_resp = [](uint16_t status, std::string_view status_text, std::string_view body,
+                             std::string_view extra_headers = {}) {
+      std::string out = "HTTP/1.1 " + std::to_string(status) + " " + std::string(status_text) +
+                        "\r\nContent-Type: application/json\r\nContent-Length: " +
+                        std::to_string(body.size()) + "\r\n";
+      out.append(extra_headers);
+      out.append("\r\n");
+      out.append(body);
+      return out;
+    };
+
+    const std::vector<std::string> responses = {
+        // 14a: 429 with Retry-After: 7 on read route
+        make_http_resp(429, "Too Many Requests", R"({"reason":"RateLimited"})",
+                       "Retry-After: 7\r\n"),
+        // 14b: 429 with Retry-After: 7 on order write route (place_order)
+        make_http_resp(429, "Too Many Requests", R"({"reason":"RateLimited"})",
+                       "Retry-After: 7\r\n"),
+        // 14c: 429 without Retry-After
+        make_http_resp(429, "Too Many Requests", R"({"reason":"RateLimited"})"),
+        // 14d: 429 with HTTP-date Retry-After
+        make_http_resp(429, "Too Many Requests", R"({"reason":"RateLimited"})",
+                       "Retry-After: Wed, 21 Oct 2015 07:28:00 GMT\r\n"),
+        // 14e: 429 with float Retry-After
+        make_http_resp(429, "Too Many Requests", R"({"reason":"RateLimited"})",
+                       "Retry-After: 1.5\r\n"),
+        // 14f: 429 with negative Retry-After
+        make_http_resp(429, "Too Many Requests", R"({"reason":"RateLimited"})",
+                       "Retry-After: -3\r\n"),
+        // 14g: 429 with non-numeric Retry-After
+        make_http_resp(429, "Too Many Requests", R"({"reason":"RateLimited"})",
+                       "Retry-After: soon\r\n"),
+        // 14h: 503 with Retry-After: 7 -> ignored because status != 429
+        make_http_resp(503, "Service Unavailable", R"({"reason":"IngressFull:hub"})",
+                       "Retry-After: 7\r\n"),
+        // 14i: 400 Bad Request -> no retry_after
+        make_http_resp(400, "Bad Request", R"({"reason":"InvalidParam"})",
+                       "Retry-After: 7\r\n"),
+    };
+
+    const int listen_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(listen_fd >= 0);
+    const int reuse = 1;
+    (void)::setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    CHECK(::bind(listen_fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+    CHECK(::listen(listen_fd, 16) == 0);
+    socklen_t addr_len = sizeof(addr);
+    CHECK(::getsockname(listen_fd, reinterpret_cast<sockaddr*>(&addr), &addr_len) == 0);
+    const uint16_t port = ntohs(addr.sin_port);
+
+    std::thread server([&]() {
+      for (const auto& resp : responses) {
+        const int cfd = ::accept(listen_fd, nullptr, nullptr);
+        if (cfd < 0) {
+          return;
+        }
+        std::string req;
+        std::array<char, 1024> buf{};
+        size_t header_end = std::string::npos;
+        size_t expected_body = 0U;
+        while (header_end == std::string::npos) {
+          const ssize_t n = ::recv(cfd, buf.data(), buf.size(), 0);
+          if (n <= 0) {
+            break;
+          }
+          req.append(buf.data(), static_cast<size_t>(n));
+          header_end = req.find("\r\n\r\n");
+        }
+        if (header_end != std::string::npos) {
+          const std::string_view hdrs(req.data(), header_end);
+          const size_t cl_pos = hdrs.find("Content-Length:");
+          if (cl_pos != std::string_view::npos) {
+            size_t val_start = cl_pos + 15U;
+            while (val_start < hdrs.size() && hdrs[val_start] == ' ') {
+              ++val_start;
+            }
+            const size_t line_end = hdrs.find("\r\n", val_start);
+            const std::string_view cl_sv = (line_end == std::string_view::npos)
+                                               ? hdrs.substr(val_start)
+                                               : hdrs.substr(val_start, line_end - val_start);
+            if (auto cl = parse_u64(cl_sv)) {
+              expected_body = static_cast<size_t>(*cl);
+            }
+          }
+          while (req.size() < header_end + 4U + expected_body) {
+            const ssize_t n = ::recv(cfd, buf.data(), buf.size(), 0);
+            if (n <= 0) {
+              break;
+            }
+            req.append(buf.data(), static_cast<size_t>(n));
+          }
+        }
+        size_t sent = 0U;
+        while (sent < resp.size()) {
+          const ssize_t n = ::send(cfd, resp.data() + sent, resp.size() - sent, 0);
+          if (n <= 0) {
+            break;
+          }
+          sent += static_cast<size_t>(n);
+        }
+        (void)::shutdown(cfd, SHUT_WR);
+        (void)::close(cfd);
+      }
+    });
+
+    auto client = RestClient::with_stream_factory(
+        "127.0.0.1", port, "tok_retry_after",
+        [port]() -> Result<std::unique_ptr<ByteStream>> {
+          const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+          if (fd < 0) {
+            return std::unexpected(Error::make(ErrorCode::IoError, "socket failed"));
+          }
+          sockaddr_in dst{};
+          dst.sin_family = AF_INET;
+          dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+          dst.sin_port = htons(port);
+          if (::connect(fd, reinterpret_cast<sockaddr*>(&dst), sizeof(dst)) != 0) {
+            (void)::close(fd);
+            return std::unexpected(Error::make(ErrorCode::IoError, "connect failed"));
+          }
+          return std::make_unique<LoopbackTcpStream>(fd);
+        });
+
+    // 14a: 429 with Retry-After: 7 on a read request
+    {
+      auto res = client.orders();
+      CHECK(!res.has_value());
+      CHECK(res.error().code == ErrorCode::HttpError);
+      CHECK(res.error().detail_code == 429U);
+      CHECK(res.error().retry_after == 7ULL);
+    }
+
+    // 14b: 429 with Retry-After: 7 on an order write request (place_order)
+    {
+      NewOrderBody nb{};
+      nb.cl_ord_id = 9001ULL;
+      nb.instrument = 1U;
+      nb.side = Side::Buy;
+      nb.qty = 1ULL;
+      nb.ord_type = OrdType::Limit;
+      nb.price = Uint128::from_u64(10000ULL);
+      nb.tif = TimeInForce::Gtc;
+      auto res = client.place_order(nb);
+      CHECK(!res.has_value());
+      CHECK(res.error().code == ErrorCode::HttpError);
+      CHECK(res.error().detail_code == 429U);
+      CHECK(res.error().retry_after == 7ULL);
+    }
+
+    // 14c: 429 without Retry-After
+    {
+      auto res = client.run();
+      CHECK(!res.has_value());
+      CHECK(res.error().code == ErrorCode::HttpError);
+      CHECK(res.error().detail_code == 429U);
+      CHECK(!res.error().retry_after.has_value());
+    }
+
+    // 14d-14g: 429 with non-integer Retry-After (HTTP-date, float, negative, non-numeric)
+    for (int i = 0; i < 4; ++i) {
+      auto res = client.run();
+      CHECK(!res.has_value());
+      CHECK(res.error().code == ErrorCode::HttpError);
+      CHECK(res.error().detail_code == 429U);
+      CHECK(!res.error().retry_after.has_value());
+    }
+
+    // 14h: 503 with Retry-After: 7 -> retry_after must remain nullopt
+    {
+      auto res = client.run();
+      CHECK(!res.has_value());
+      CHECK(res.error().code == ErrorCode::HttpError);
+      CHECK(res.error().detail_code == 503U);
+      CHECK(!res.error().retry_after.has_value());
+    }
+
+    // 14i: 400 with Retry-After: 7 -> retry_after must remain nullopt
+    {
+      auto res = client.run();
+      CHECK(!res.has_value());
+      CHECK(res.error().code == ErrorCode::HttpError);
+      CHECK(res.error().detail_code == 400U);
+      CHECK(!res.error().retry_after.has_value());
+    }
+
+    server.join();
+    (void)::close(listen_fd);
   }
 
   return 0;

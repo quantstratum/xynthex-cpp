@@ -480,6 +480,9 @@ struct PlaceTriggerBody {
 [[nodiscard]] Result<HttpResponse> read_http_response(ByteStream& stream);
 
 /// Synchronous HTTP/1.1 + TLS REST client for Xynthex `/api/v1/*` and `/auth/config`.
+/// Non-2xx responses return `ErrorCode::HttpError` with the HTTP status code in
+/// `Error::detail_code` and whole-second `Retry-After` values in `Error::retry_after` on 429
+/// responses (`std::nullopt` when absent, non-integer, or on non-429 statuses).
 class RestClient {
  public:
   using StreamFactory = std::function<Result<std::unique_ptr<ByteStream>>()>;
