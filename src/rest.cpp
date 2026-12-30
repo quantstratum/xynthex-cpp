@@ -32,6 +32,18 @@ std::string_view trim_ows(std::string_view sv) {
   return sv;
 }
 
+std::optional<uint64_t> parse_retry_after(const HttpResponse& resp) {
+  for (const auto& [name, value] : resp.headers) {
+    if (to_lower_ascii(name) == "retry-after") {
+      auto parsed = parse_u64(trim_ows(value));
+      if (parsed) {
+        return *parsed;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
 Result<size_t> parse_hex_size(std::string_view sv) {
   const size_t semi = sv.find(';');
   if (semi != std::string_view::npos) {
@@ -1073,7 +1085,7 @@ Result<HttpResponse> RestClient::perform_request(std::string_view method,
     req.push_back(':');
     req.append(std::to_string(port_));
   }
-  req.append("\r\nAccept: application/json\r\nUser-Agent: xynthex-cpp/0.11.0\r\nConnection: close\r\n");
+  req.append("\r\nAccept: application/json\r\nUser-Agent: xynthex-cpp/0.11.1\r\nConnection: close\r\n");
   if (require_auth) {
     req.append("Authorization: Bearer ");
     req.append(bearer_token_);
@@ -1114,6 +1126,10 @@ Result<nlohmann::json> RestClient::request_json(
     std::string reason = "http status " + std::to_string(resp->status_code);
     std::optional<std::string> param;
     std::optional<std::string> detail;
+    std::optional<uint64_t> retry_after;
+    if (resp->status_code == 429U) {
+      retry_after = parse_retry_after(*resp);
+    }
     std::optional<std::string> text;
     std::optional<uint16_t> sub_code;
     try {
@@ -1149,7 +1165,7 @@ Result<nlohmann::json> RestClient::request_json(
       reason.push_back(')');
     }
     return std::unexpected(Error::make(ErrorCode::HttpError, std::move(reason), resp->status_code,
-                                       std::move(param), std::move(detail), std::nullopt,
+                                       std::move(param), std::move(detail), retry_after,
                                        std::move(text), sub_code));
   }
 
