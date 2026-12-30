@@ -12,6 +12,20 @@ namespace {
 
 constexpr size_t kMaxHttpHeaderBytes = 65536U;
 constexpr size_t kMaxHttpBodyBytes = 32U * 1024U * 1024U;
+constexpr size_t kMaxErrorBodyChars = 512U;
+
+std::string_view trim_ascii_whitespace(std::string_view sv) {
+  auto is_ws = [](char ch) {
+    return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\v' || ch == '\f';
+  };
+  while (!sv.empty() && is_ws(sv.front())) {
+    sv.remove_prefix(1);
+  }
+  while (!sv.empty() && is_ws(sv.back())) {
+    sv.remove_suffix(1);
+  }
+  return sv;
+}
 
 std::string to_lower_ascii(std::string_view sv) {
   std::string out;
@@ -1085,7 +1099,7 @@ Result<HttpResponse> RestClient::perform_request(std::string_view method,
     req.push_back(':');
     req.append(std::to_string(port_));
   }
-  req.append("\r\nAccept: application/json\r\nUser-Agent: xynthex-cpp/0.11.1\r\nConnection: close\r\n");
+  req.append("\r\nAccept: application/json\r\nUser-Agent: xynthex-cpp/0.11.2\r\nConnection: close\r\n");
   if (require_auth) {
     req.append("Authorization: Bearer ");
     req.append(bearer_token_);
@@ -1132,11 +1146,16 @@ Result<nlohmann::json> RestClient::request_json(
     }
     std::optional<std::string> text;
     std::optional<uint16_t> sub_code;
+    bool has_reason = false;
+    bool has_report_text = false;
+    bool parsed_json = false;
     try {
       const auto err_json = nlohmann::json::parse(resp->body);
+      parsed_json = true;
       if (err_json.is_object()) {
         if (err_json.contains("reason") && err_json["reason"].is_string()) {
           reason = err_json["reason"].get<std::string>();
+          has_reason = true;
         }
         param = json_opt_string(err_json, "param");
         detail = json_opt_string(err_json, "detail");
@@ -1146,6 +1165,7 @@ Result<nlohmann::json> RestClient::request_json(
           const auto& first = (*rep_it)[0];
           if (auto t = json_opt_string(first, "text"); t.has_value() && !t->empty()) {
             text = std::move(t);
+            has_report_text = true;
           }
           if (const auto sc_it = first.find("subCode");
               sc_it != first.end() && sc_it->is_number_unsigned()) {
@@ -1155,11 +1175,37 @@ Result<nlohmann::json> RestClient::request_json(
             }
           }
         }
+        if (!has_reason) {
+          if (auto err_str = json_opt_string(err_json, "error")) {
+            std::string_view trimmed = trim_ascii_whitespace(*err_str);
+            if (trimmed.size() > kMaxErrorBodyChars) {
+              trimmed = trimmed.substr(0, kMaxErrorBodyChars);
+            }
+            if (!trimmed.empty()) {
+              reason.append(": ");
+              reason.append(trimmed);
+              if (!text.has_value()) {
+                text = std::string(trimmed);
+              }
+            }
+          }
+        }
       }
     } catch (...) {
-      // Preserve generic HTTP status reason when body is not JSON.
+      // Non-JSON error body handled below.
     }
-    if (text.has_value()) {
+    if (!parsed_json) {
+      std::string_view trimmed = trim_ascii_whitespace(resp->body);
+      if (trimmed.size() > kMaxErrorBodyChars) {
+        trimmed = trimmed.substr(0, kMaxErrorBodyChars);
+      }
+      if (!trimmed.empty()) {
+        reason.append(": ");
+        reason.append(trimmed);
+        text = std::string(trimmed);
+      }
+    }
+    if (has_report_text && text.has_value()) {
       reason.append(" (");
       reason.append(*text);
       reason.push_back(')');
