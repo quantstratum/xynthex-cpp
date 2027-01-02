@@ -298,6 +298,7 @@ Result<FixLiquidationReport> parse_liquidation_report(const FixMessage& msg) {
   r.state = get_or_empty(msg, 20008U);
   r.outcome = get_or_empty(msg, 20009U);
   r.text = get_or_empty(msg, 58U);
+  r.account_seq = get_or_empty(msg, 20002U);
   r.raw = msg;
   return r;
 }

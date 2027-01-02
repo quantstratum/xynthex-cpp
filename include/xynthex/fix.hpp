@@ -127,10 +127,11 @@ struct FixAccountReportStatus {
 
 /// Typed LiquidationReport (35=U3).
 struct FixLiquidationReport {
-  std::string state;     // 20008 (LiquidationStatus: "0" started/ongoing, "1" ended)
-  std::string outcome;   // 20009 (LiquidationOutcome: e.g. "Open", "Uncovered", or empty)
-  std::string text;      // 58
+  std::string state;           // 20008 (LiquidationStatus: "0" started/ongoing, "1" ended)
+  std::string outcome;         // 20009 (LiquidationOutcome: e.g. "Open", "Uncovered", or empty)
+  std::string text;            // 58
   FixMessage raw;
+  std::string account_seq{};   // 20002 (AccountSeq)
 };
 
 /// Typed OrderMassCancelReport (35=r).
