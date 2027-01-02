@@ -698,9 +698,29 @@ int main() {
     CHECK(u3_uncovered_msg.has_value() && u3_uncovered_msg->kind == FixMsgKind::LiquidationReport);
     auto u3_uncovered = parse_liquidation_report(*u3_uncovered_msg);
     CHECK(u3_uncovered.has_value());
+    CHECK(u3_uncovered->account_seq == "12");
+    CHECK(u3_uncovered->account_seq == u3_uncovered->raw.get(20002U));
     CHECK(u3_uncovered->state == "1");
     CHECK(u3_uncovered->outcome == "Uncovered");
     CHECK(u3_uncovered->text == "liquidation ended uncovered");
+
+    // U3: venue-style message with 20002=9 (Issue #43)
+    const std::string u3_seq9_wire = encode_fix_message(
+        "U3", 2ULL, "XYNTHEX", "ACC77", "20270102-00:00:01.000",
+        std::array<FixField, 4>{
+            FixField{20002U, "9"},
+            FixField{20008U, "1"},
+            FixField{20009U, "Uncovered"},
+            FixField{60U, "20270102-00:00:01.000"},
+        });
+    auto u3_seq9_msg = decode_fix_message(u3_seq9_wire);
+    CHECK(u3_seq9_msg.has_value() && u3_seq9_msg->kind == FixMsgKind::LiquidationReport);
+    auto u3_seq9 = parse_liquidation_report(*u3_seq9_msg);
+    CHECK(u3_seq9.has_value());
+    CHECK(u3_seq9->account_seq == "9");
+    CHECK(u3_seq9->account_seq == u3_seq9->raw.get(20002U));
+    CHECK(u3_seq9->state == "1");
+    CHECK(u3_seq9->outcome == "Uncovered");
 
     // U3: started/ongoing with Open outcome
     const std::string u3_open_wire = encode_fix_message(
@@ -713,6 +733,7 @@ int main() {
     CHECK(u3_open_msg.has_value());
     auto u3_open = parse_liquidation_report(*u3_open_msg);
     CHECK(u3_open.has_value());
+    CHECK(u3_open->account_seq.empty());
     CHECK(u3_open->state == "0");
     CHECK(u3_open->outcome == "Open");
 
