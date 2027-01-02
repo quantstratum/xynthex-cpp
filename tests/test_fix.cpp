@@ -682,5 +682,173 @@ int main() {
     CHECK(m4.has_value() && m4->msg_type == "G" && m4->get(111U) == "2");
   }
 
+  // 9. Issue #40: LiquidationReport (35=U3) reads 20008/20009 and AccountReportStatus (35=U2)
+  //    reads 20002 for through.
+  {
+    // U3: ended with Uncovered outcome
+    const std::string u3_uncovered_wire = encode_fix_message(
+        "U3", 1ULL, "XYNTHEX", "ACC77", "20270102-00:00:00.000",
+        std::array<FixField, 4>{
+            FixField{20002U, "12"},
+            FixField{20008U, "1"},
+            FixField{20009U, "Uncovered"},
+            FixField{58U, "liquidation ended uncovered"},
+        });
+    auto u3_uncovered_msg = decode_fix_message(u3_uncovered_wire);
+    CHECK(u3_uncovered_msg.has_value() && u3_uncovered_msg->kind == FixMsgKind::LiquidationReport);
+    auto u3_uncovered = parse_liquidation_report(*u3_uncovered_msg);
+    CHECK(u3_uncovered.has_value());
+    CHECK(u3_uncovered->state == "1");
+    CHECK(u3_uncovered->outcome == "Uncovered");
+    CHECK(u3_uncovered->text == "liquidation ended uncovered");
+
+    // U3: started/ongoing with Open outcome
+    const std::string u3_open_wire = encode_fix_message(
+        "U3", 2ULL, "XYNTHEX", "ACC77", "20270102-00:00:01.000",
+        std::array<FixField, 2>{
+            FixField{20008U, "0"},
+            FixField{20009U, "Open"},
+        });
+    auto u3_open_msg = decode_fix_message(u3_open_wire);
+    CHECK(u3_open_msg.has_value());
+    auto u3_open = parse_liquidation_report(*u3_open_msg);
+    CHECK(u3_open.has_value());
+    CHECK(u3_open->state == "0");
+    CHECK(u3_open->outcome == "Open");
+
+    // U3: pass start with no 20009 -> empty outcome
+    const std::string u3_start_wire = encode_fix_message(
+        "U3", 3ULL, "XYNTHEX", "ACC77", "20270102-00:00:02.000",
+        std::array<FixField, 1>{
+            FixField{20008U, "0"},
+        });
+    auto u3_start_msg = decode_fix_message(u3_start_wire);
+    CHECK(u3_start_msg.has_value());
+    auto u3_start = parse_liquidation_report(*u3_start_msg);
+    CHECK(u3_start.has_value());
+    CHECK(u3_start->state == "0");
+    CHECK(u3_start->outcome.empty());
+
+    // U2: end (20005=1) with 20002=9 and 20007=9 -> through="9"
+    const std::string u2_end_wire = encode_fix_message(
+        "U2", 4ULL, "XYNTHEX", "ACC77", "20270102-00:00:03.000",
+        std::array<FixField, 4>{
+            FixField{20003U, "AR-9"},
+            FixField{20005U, "1"},
+            FixField{20002U, "9"},
+            FixField{20007U, "9"},
+        });
+    auto u2_end_msg = decode_fix_message(u2_end_wire);
+    CHECK(u2_end_msg.has_value() && u2_end_msg->kind == FixMsgKind::AccountReportStatus);
+    auto u2_end = parse_account_report_status(*u2_end_msg);
+    CHECK(u2_end.has_value());
+    CHECK(u2_end->req_id == "AR-9");
+    CHECK(u2_end->status == "1");
+    CHECK(u2_end->through == "9");
+    CHECK(u2_end->latest == "9");
+
+    // U2: gap (20005=0) with 20002=4 (oldest kept) and unrelated 20006 -> through="4"
+    const std::string u2_gap_wire = encode_fix_message(
+        "U2", 5ULL, "XYNTHEX", "ACC77", "20270102-00:00:04.000",
+        std::array<FixField, 6>{
+            FixField{20003U, "AR-10"},
+            FixField{20005U, "0"},
+            FixField{20002U, "4"},
+            FixField{20006U, "99"},
+            FixField{20007U, "9"},
+            FixField{58U, "gap"},
+        });
+    auto u2_gap_msg = decode_fix_message(u2_gap_wire);
+    CHECK(u2_gap_msg.has_value());
+    auto u2_gap = parse_account_report_status(*u2_gap_msg);
+    CHECK(u2_gap.has_value());
+    CHECK(u2_gap->req_id == "AR-10");
+    CHECK(u2_gap->status == "0");
+    CHECK(u2_gap->through == "4");
+    CHECK(u2_gap->latest == "9");
+    CHECK(u2_gap->text == "gap");
+  }
+
+  // 10. Issue #41: ExecutionReport (35=8) ADL fields (20010, 20011, 20012, 20013)
+  {
+    // ADL execution report at mark with negative position and negative cash quanta
+    const std::string adl_at_mark_wire = encode_fix_message(
+        "8", 1ULL, "XYNTHEX", "ACC77", "20270102-00:01:00.000",
+        std::array<FixField, 14>{
+            FixField{37U, "0"},
+            FixField{11U, "0"},
+            FixField{17U, "ADL-1"},
+            FixField{150U, "F"},
+            FixField{39U, "2"},
+            FixField{55U, "XYZ-PERP"},
+            FixField{54U, "2"},
+            FixField{32U, "5"},
+            FixField{31U, "100.50"},
+            FixField{151U, "0"},
+            FixField{20010U, "5"},
+            FixField{20011U, "-12"},
+            FixField{20012U, "-125000000"},
+            FixField{20013U, "Y"},
+        });
+    auto adl_msg = decode_fix_message(adl_at_mark_wire);
+    CHECK(adl_msg.has_value());
+    auto adl = parse_execution_report(*adl_msg);
+    CHECK(adl.has_value());
+    CHECK(adl->adl_lots == 5ULL);
+    CHECK(adl->adl_position == -12LL);
+    CHECK(adl->adl_cash == "-125000000");
+    CHECK(adl->adl_at_mark == true);
+
+    // ADL execution report not at mark, zero position after, positive cash quanta
+    const std::string adl_off_mark_wire = encode_fix_message(
+        "8", 2ULL, "XYNTHEX", "ACC77", "20270102-00:01:01.000",
+        std::array<FixField, 12>{
+            FixField{37U, "0"},
+            FixField{11U, "0"},
+            FixField{17U, "ADL-2"},
+            FixField{150U, "F"},
+            FixField{39U, "2"},
+            FixField{55U, "XYZ-PERP"},
+            FixField{54U, "1"},
+            FixField{151U, "0"},
+            FixField{20010U, "3"},
+            FixField{20011U, "0"},
+            FixField{20012U, "42000000"},
+            FixField{20013U, "N"},
+        });
+    auto adl2_msg = decode_fix_message(adl_off_mark_wire);
+    CHECK(adl2_msg.has_value());
+    auto adl2 = parse_execution_report(*adl2_msg);
+    CHECK(adl2.has_value());
+    CHECK(adl2->adl_lots == 3ULL);
+    CHECK(adl2->adl_position == 0LL);
+    CHECK(adl2->adl_cash == "42000000");
+    CHECK(adl2->adl_at_mark == false);
+
+    // Ordinary execution report fill has none of the ADL fields
+    const std::string ordinary_wire = encode_fix_message(
+        "8", 3ULL, "XYNTHEX", "ACC77", "20270102-00:01:02.000",
+        std::array<FixField, 10>{
+            FixField{37U, "92001"},
+            FixField{11U, "8001"},
+            FixField{17U, "FILL-1"},
+            FixField{150U, "F"},
+            FixField{39U, "2"},
+            FixField{55U, "XYZ-PERP"},
+            FixField{54U, "1"},
+            FixField{32U, "2"},
+            FixField{31U, "101.00"},
+            FixField{151U, "0"},
+        });
+    auto ord_msg = decode_fix_message(ordinary_wire);
+    CHECK(ord_msg.has_value());
+    auto ord = parse_execution_report(*ord_msg);
+    CHECK(ord.has_value());
+    CHECK(!ord->adl_lots.has_value());
+    CHECK(!ord->adl_position.has_value());
+    CHECK(!ord->adl_cash.has_value());
+    CHECK(!ord->adl_at_mark.has_value());
+  }
+
   return 0;
 }

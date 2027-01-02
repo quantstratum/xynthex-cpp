@@ -221,6 +221,26 @@ Result<FixExecutionReport> parse_execution_report(const FixMessage& msg) {
       r.max_floor = *parsed;
     }
   }
+  if (auto al = msg.get(20010U); al.has_value() && !al->empty()) {
+    if (auto parsed = parse_u64(*al)) {
+      r.adl_lots = *parsed;
+    }
+  }
+  if (auto ap = msg.get(20011U); ap.has_value() && !ap->empty()) {
+    if (auto parsed = parse_i64(*ap)) {
+      r.adl_position = *parsed;
+    }
+  }
+  if (auto ac = msg.get(20012U); ac.has_value() && !ac->empty()) {
+    r.adl_cash = std::string(*ac);
+  }
+  if (auto am = msg.get(20013U); am.has_value()) {
+    if (*am == "Y") {
+      r.adl_at_mark = true;
+    } else if (*am == "N") {
+      r.adl_at_mark = false;
+    }
+  }
   r.raw = msg;
   return r;
 }
@@ -263,7 +283,7 @@ Result<FixAccountReportStatus> parse_account_report_status(const FixMessage& msg
   FixAccountReportStatus r;
   r.req_id = get_or_empty(msg, 20003U);
   r.status = get_or_empty(msg, 20005U);
-  r.through = get_or_empty(msg, 20006U);
+  r.through = get_or_empty(msg, 20002U);
   r.latest = get_or_empty(msg, 20007U);
   r.text = get_or_empty(msg, 58U);
   r.raw = msg;
@@ -275,8 +295,8 @@ Result<FixLiquidationReport> parse_liquidation_report(const FixMessage& msg) {
     return std::unexpected(Error::make(ErrorCode::ProtocolError, "expected LiquidationReport (U3)"));
   }
   FixLiquidationReport r;
-  r.state = get_or_empty(msg, 20010U);
-  r.outcome = get_or_empty(msg, 20011U);
+  r.state = get_or_empty(msg, 20008U);
+  r.outcome = get_or_empty(msg, 20009U);
   r.text = get_or_empty(msg, 58U);
   r.raw = msg;
   return r;

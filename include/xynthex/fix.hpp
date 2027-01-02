@@ -88,6 +88,10 @@ struct FixExecutionReport {
   std::optional<char> position_effect{};        // 77: 'O' or 'C'
   std::optional<PositionSide> position_side{};  // derived from side (54) + position_effect (77)
   std::optional<uint64_t> max_floor{};          // 111: iceberg display quantity
+  std::optional<uint64_t> adl_lots{};           // 20010: AdlLots (lots deleveraged)
+  std::optional<int64_t> adl_position{};        // 20011: AdlPosition (signed position after ADL)
+  std::optional<std::string> adl_cash{};        // 20012: AdlCash (signed integer text, cash quanta)
+  std::optional<bool> adl_at_mark{};            // 20013: AdlAtMark ('Y' = true, 'N' = false)
 };
 
 /// Typed OrderCancelReject (35=9).
@@ -113,18 +117,18 @@ struct FixBusinessMessageReject {
 
 /// Typed AccountReportStatus (35=U2).
 struct FixAccountReportStatus {
-  std::string req_id;    // 20003
-  std::string status;    // 20005
-  std::string through;   // 20006
-  std::string latest;    // 20007
+  std::string req_id;    // 20003 (AccountReportReqID)
+  std::string status;    // 20005 (AccountReportStatusType: "1" end, "0" gap)
+  std::string through;   // 20002 (AccountSeq: through when 20005=1, oldest kept when 20005=0)
+  std::string latest;    // 20007 (LatestAccountSeq)
   std::string text;      // 58
   FixMessage raw;
 };
 
 /// Typed LiquidationReport (35=U3).
 struct FixLiquidationReport {
-  std::string state;     // 20010
-  std::string outcome;   // 20011
+  std::string state;     // 20008 (LiquidationStatus: "0" started/ongoing, "1" ended)
+  std::string outcome;   // 20009 (LiquidationOutcome: e.g. "Open", "Uncovered", or empty)
   std::string text;      // 58
   FixMessage raw;
 };
